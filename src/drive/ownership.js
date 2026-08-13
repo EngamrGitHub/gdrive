@@ -305,6 +305,7 @@ async function copySharedFiles(tokens) {
   let pageToken = null;
   let copiedCount = 0;
   let skippedCount = 0;
+  let quotaExceeded = false;
 
   do {
     const response = await drive.files.list({
@@ -333,7 +334,10 @@ async function copySharedFiles(tokens) {
             copiedCount++;
           } catch (e) {
             skippedCount++;
-            logger.warn({ fileId: file.id, fileName: file.name, err: e.message }, 'Skipping file with copy restrictions');
+            if (e.message && (e.message.includes('quota') || e.message.includes('storageQuotaExceeded'))) {
+              quotaExceeded = true;
+            }
+            logger.warn({ fileId: file.id, fileName: file.name, err: e.message }, 'Skipping file with copy restrictions or quota issues');
           }
         })
       );
@@ -343,10 +347,12 @@ async function copySharedFiles(tokens) {
 
   let message = `تم نسخ (${copiedCount}) ملف من القائمة وحفظها في مجلد ${folderName} لملكيتك التامة!`;
   if (skippedCount > 0) {
-    message += ` (تم تخطي ${skippedCount} ملف بسبب حظر النسخ من المالك الأصلي).`;
+    message += ` (تم تخطي ${skippedCount} ملف بسبب حظر النسخ من المالك الأصلي أو امتلاء المساحة).`;
   }
 
-  if (copiedCount === 0) {
+  if (quotaExceeded) {
+    message = `تنبيه هام: مساحة التخزين في Google Drive للحساب (${activeEmail}) ممتلئة بالكامل (15GB Exceeded)! يُرجى تفريغ مساحة أو مسح ملفات من سلة المهملات ليتمكن Google Drive من إنشاء النسخ.`;
+  } else if (copiedCount === 0) {
     const ownedRes = await drive.files.list({
       q: "'me' in owners and trashed = false and mimeType != 'application/vnd.google-apps.folder'",
       fields: 'files(id)',
