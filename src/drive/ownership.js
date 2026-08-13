@@ -283,8 +283,9 @@ async function copySharedFiles(tokens) {
   const activeEmail = (await getUserProfile(tokens)) || 'Active User';
   const folderName = '📁 100% Owned Files';
 
+  // Get or create root 100% Owned Files folder in target account My Drive
   const folderQuery = await drive.files.list({
-    q: `name = '${folderName}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+    q: `name = '${folderName}' and mimeType = 'application/vnd.google-apps.folder' and 'me' in owners and trashed = false`,
     fields: 'files(id, name)',
     supportsAllDrives: true,
     includeItemsFromAllDrives: true,
@@ -302,14 +303,69 @@ async function copySharedFiles(tokens) {
     targetFolderId = newFolder.data.id;
   }
 
-  let pageToken = null;
   let copiedCount = 0;
   let skippedCount = 0;
   let quotaExceeded = false;
 
+  const processedFiles = new Set();
+  const folderMap = new Map();
+
+  async function copyItemsInFolder(parentSharedId, parentDestId) {
+    let pageToken = null;
+    do {
+      const res = await drive.files.list({
+        q: `'${parentSharedId}' in parents and trashed = false`,
+        fields: 'nextPageToken, files(id, name, mimeType)',
+        pageSize: 100,
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
+        pageToken: pageToken || undefined,
+      });
+
+      const items = res.data.files || [];
+      for (const item of items) {
+        if (item.mimeType === 'application/vnd.google-apps.folder') {
+          let destSubId = folderMap.get(item.id);
+          if (!destSubId) {
+            const sub = await drive.files.create({
+              supportsAllDrives: true,
+              requestBody: { name: item.name, mimeType: 'application/vnd.google-apps.folder', parents: [parentDestId] },
+              fields: 'id',
+            });
+            destSubId = sub.data.id;
+            folderMap.set(item.id, destSubId);
+          }
+          await copyItemsInFolder(item.id, destSubId);
+        } else if (item.mimeType !== 'application/vnd.google-apps.shortcut') {
+          if (!processedFiles.has(item.id)) {
+            processedFiles.add(item.id);
+            try {
+              const cleanName = item.name.startsWith('100% Owned - ') ? item.name : `100% Owned - ${item.name}`;
+              await drive.files.copy({
+                fileId: item.id,
+                supportsAllDrives: true,
+                requestBody: { name: cleanName, parents: [parentDestId] },
+              });
+              copiedCount++;
+            } catch (e) {
+              skippedCount++;
+              if (e.message && (e.message.includes('quota') || e.message.includes('storageQuotaExceeded'))) {
+                quotaExceeded = true;
+              }
+              logger.warn({ fileId: item.id, fileName: item.name, err: e.message }, 'Skipping file copy');
+            }
+          }
+        }
+      }
+      pageToken = res.data.nextPageToken;
+    } while (pageToken);
+  }
+
+  // Discover all top-level shared files & folders (sharedWithMe = true or not 'me' in owners)
+  let pageToken = null;
   do {
     const response = await drive.files.list({
-      q: "not 'me' in owners and trashed = false and mimeType != 'application/vnd.google-apps.folder' and mimeType != 'application/vnd.google-apps.shortcut'",
+      q: "(sharedWithMe = true or not 'me' in owners) and trashed = false",
       fields: 'nextPageToken, files(id, name, mimeType)',
       pageSize: 100,
       supportsAllDrives: true,
@@ -317,17 +373,27 @@ async function copySharedFiles(tokens) {
       pageToken: pageToken || undefined,
     });
 
-    const filesChunked = response.data.files || [];
-    const CONCURRENCY = 5;
-
-    for (let i = 0; i < filesChunked.length; i += CONCURRENCY) {
-      const chunk = filesChunked.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        chunk.map(async (file) => {
+    const items = response.data.files || [];
+    for (const item of items) {
+      if (item.mimeType === 'application/vnd.google-apps.folder') {
+        let destSubId = folderMap.get(item.id);
+        if (!destSubId) {
+          const sub = await drive.files.create({
+            supportsAllDrives: true,
+            requestBody: { name: item.name, mimeType: 'application/vnd.google-apps.folder', parents: [targetFolderId] },
+            fields: 'id',
+          });
+          destSubId = sub.data.id;
+          folderMap.set(item.id, destSubId);
+        }
+        await copyItemsInFolder(item.id, destSubId);
+      } else if (item.mimeType !== 'application/vnd.google-apps.shortcut') {
+        if (!processedFiles.has(item.id)) {
+          processedFiles.add(item.id);
           try {
-            const cleanName = file.name.startsWith('100% Owned - ') ? file.name : `100% Owned - ${file.name}`;
+            const cleanName = item.name.startsWith('100% Owned - ') ? item.name : `100% Owned - ${item.name}`;
             await drive.files.copy({
-              fileId: file.id,
+              fileId: item.id,
               supportsAllDrives: true,
               requestBody: { name: cleanName, parents: [targetFolderId] },
             });
@@ -337,31 +403,21 @@ async function copySharedFiles(tokens) {
             if (e.message && (e.message.includes('quota') || e.message.includes('storageQuotaExceeded'))) {
               quotaExceeded = true;
             }
-            logger.warn({ fileId: file.id, fileName: file.name, err: e.message }, 'Skipping file with copy restrictions or quota issues');
+            logger.warn({ fileId: item.id, fileName: item.name, err: e.message }, 'Skipping file copy');
           }
-        })
-      );
+        }
+      }
     }
     pageToken = response.data.nextPageToken;
   } while (pageToken);
 
-  let message = `تم نسخ (${copiedCount}) ملف من القائمة وحفظها في مجلد ${folderName} لملكيتك التامة!`;
+  let message = `تم استنسخ وتملّك (${copiedCount}) ملف ومجلد وحفظها في مجلد ${folderName} لملكيتك التامة 100%!`;
   if (skippedCount > 0) {
-    message += ` (تم تخطي ${skippedCount} ملف بسبب حظر النسخ من المالك الأصلي أو امتلاء المساحة).`;
+    message += ` (تم تخطي ${skippedCount} ملف بسبب حظر النسخ أو امتلاء المساحة).`;
   }
 
   if (quotaExceeded) {
-    message = `تنبيه هام: مساحة التخزين في Google Drive للحساب (${activeEmail}) ممتلئة بالكامل (15GB Exceeded)! يُرجى تفريغ مساحة أو مسح ملفات من سلة المهملات ليتمكن Google Drive من إنشاء النسخ.`;
-  } else if (copiedCount === 0) {
-    const ownedRes = await drive.files.list({
-      q: "'me' in owners and trashed = false and mimeType != 'application/vnd.google-apps.folder'",
-      fields: 'files(id)',
-      pageSize: 100,
-      supportsAllDrives: true,
-      includeItemsFromAllDrives: true,
-    });
-    const ownedTotal = ownedRes.data.files ? ownedRes.data.files.length : 0;
-    message = `الحساب الحالي (${activeEmail}) يمتلك بالفعل (${ownedTotal}) ملفات بملكية 100% كمالك أولي وأوحد، ولا توجد ملفات مشاركة خارجية جديدة لاستنساخها!`;
+    message = `تنبيه هام: مساحة التخزين في Google Drive للحساب (${activeEmail}) ممتلئة بالكامل (15GB Exceeded)! يُرجى تفريغ مساحة ليتمكن Google Drive من استكمال نسخ باقي الملفات.`;
   }
 
   return { copiedCount, folderName, activeEmail, message };
