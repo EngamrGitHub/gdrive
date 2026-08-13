@@ -18,31 +18,34 @@ const logger = require('./src/utils/logger');
 const { getDb, closeDb } = require('./src/db');
 const { loadTokens } = require('./src/drive/tokenStore');
 const { startListener } = require('./src/email/listener');
-const { processMessage } = require('./src/queue/processor');
-
-// 1. Config gate - refuse to start if the worker cannot possibly function.
-assertRequired([
-  'imap.host',
-  'imap.user',
-  'imap.pass',
-  'google.clientId',
-  'google.clientSecret',
-]);
-
-// 2. DB init (runs migrations).
-getDb();
-
-// 3. Confirm a human has completed OAuth at least once.
-if (!loadTokens()) {
-  logger.warn(
-    'No Google OAuth tokens found. Open the dashboard (http://localhost:%d) and click "Authenticate with Google" ONCE, then restart the worker.',
-    config.http.port
-  );
-}
-
 let current = null;
 let backoff = config.worker.reconnectBackoffMs;
 let shuttingDown = false;
+
+// 1. Config gate - check if required worker credentials are set.
+const missingConfig = ['imap.host', 'imap.user', 'imap.pass', 'google.clientId', 'google.clientSecret'].filter((k) => {
+  const v = k.split('.').reduce((o, p) => (o ? o[p] : undefined), config);
+  return v === undefined || v === null || v === '';
+});
+
+if (missingConfig.length) {
+  logger.warn(`[Standby] Worker credentials incomplete (${missingConfig.join(', ')}). Dashboard is active at http://0.0.0.0:${config.http.port}. Fill .env to activate 24/7 worker.`);
+  // Keep process alive in standby without crashing PM2/Docker
+  setInterval(() => {}, 60000);
+} else {
+  // 2. DB init (runs migrations).
+  getDb();
+
+  // 3. Confirm a human has completed OAuth at least once.
+  if (!loadTokens()) {
+    logger.warn(
+      'No Google OAuth tokens found. Open the dashboard (http://localhost:%d) and click "Authenticate with Google" ONCE, then restart the worker.',
+      config.http.port
+    );
+  }
+
+  runLoop();
+}
 
 /**
  * The run loop: connect, idle, and reconnect on failure with capped backoff.
