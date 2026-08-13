@@ -228,7 +228,7 @@ const shutdown = (signal) => {
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   logger.info('===================================================');
   logger.info('DriveTransfer Node.js Dashboard running');
   logger.info({ url: `http://localhost:${PORT}` }, 'Dashboard URL');
