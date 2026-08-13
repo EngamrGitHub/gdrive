@@ -39,7 +39,7 @@ function switchMode(mode) {
   } else if (mode === 'copy') {
     cardCopy.classList.add('active');
     title.textContent = '👑 الخطوة 2: تملّك الملفات 100% (Claim 100% Ownership)';
-    subtitle.textContent = 'سيتم نسخ كافة الملفات المشاركة معك وتملكها 100% بنقرة واحدة في مجلد 📁 100% Owned Files.';
+    subtitle.textContent = 'سيتم نسخ كافة الملفات والمجلدات المشاركة معك وتملكها 100% بنقرة واحدة في مساراتها ومسمياتها الأصلية المباشرة.';
     btnText.textContent = '⚡ تملّك واستنسخ جميع الملفات 100% الآن';
     emailGroup.style.display = 'none';
   }
