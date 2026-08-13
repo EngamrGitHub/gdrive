@@ -1,5 +1,5 @@
 # ---------- build stage ----------
-FROM node:20-bookworm-slim AS builder
+FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 
 # native deps for better-sqlite3 build
@@ -10,12 +10,12 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 
 # ---------- runtime stage ----------
-FROM node:20-bookworm-slim AS runtime
+FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
 
-# runtime libs needed by better-sqlite3 prebuilt binary
+# runtime libs needed by better-sqlite3 prebuilt binary + curl/wget for Coolify healthcheck
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    openssl ca-certificates tini && rm -rf /var/lib/apt/lists/*
+    openssl ca-certificates tini curl wget && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app/node_modules ./node_modules
 COPY . .
@@ -25,7 +25,7 @@ VOLUME ["/app/data", "/app/logs"]
 
 # healthcheck: dashboard responds on PORT
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD node -e "fetch('http://localhost:'+(process.env.PORT||3000)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD curl -f http://localhost:${PORT:-3000}/api/health || exit 1
 
 EXPOSE 3000
 
