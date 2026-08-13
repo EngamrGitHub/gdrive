@@ -27,7 +27,7 @@ const config = {
   root,
 
   http: {
-    port: int(process.env.PORT, 5000),
+    port: int(process.env.PORT, 3000),
   },
 
   google: {

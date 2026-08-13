@@ -25,9 +25,9 @@ VOLUME ["/app/data", "/app/logs"]
 
 # healthcheck: dashboard responds on PORT
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD node -e "fetch('http://localhost:'+(process.env.PORT||5000)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD node -e "fetch('http://localhost:'+(process.env.PORT||3000)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
-EXPOSE 5000
+EXPOSE 3000
 
 # tini = proper PID 1 signal handling so the worker shuts down gracefully
 ENTRYPOINT ["/usr/bin/tini", "--"]
