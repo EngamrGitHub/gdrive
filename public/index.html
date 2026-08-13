@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DriveTransfer Pro - 100% Ownership Suite</title>
+  
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Background Cyber Glow Orbs -->
+  <div class="cyber-bg">
+    <div class="glow-orb orb-cyan"></div>
+    <div class="glow-orb orb-purple"></div>
+  </div>
+
+  <!-- Header Navigation -->
+  <header class="navbar">
+    <div class="nav-wrapper">
+      <div class="brand">
+        <div class="brand-icon">👑</div>
+        <div class="brand-info">
+          <h1>DriveTransfer <span class="badge-tech">Pro 100% Suite</span></h1>
+          <p>نظام التملّك المطلق والكامل لملفات Google Drive</p>
+        </div>
+      </div>
+
+      <div class="nav-controls">
+        <div class="user-chip" id="userChip">
+          <span class="status-dot warning" id="statusDot"></span>
+          <span id="userEmailText">جاري التحقق من الاتصال...</span>
+        </div>
+        <button id="authBtn" class="btn btn-auth" onclick="handleGoogleAuth()">
+          <span>🔑</span> ربط حساب Google
+        </button>
+        <button class="theme-toggle" onclick="toggleTheme()" title="تغيير النمط">
+          <span id="themeIcon">🌙</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Container -->
+  <main class="container">
+    
+    <!-- Hero Banner -->
+    <div class="neon-hero">
+      <div class="hero-content">
+        <h2>منظومة التملّك المباشر <span>100% Absolute Ownership</span></h2>
+        <p>قم بتحويل ونقل الملفات أو تملّكها 100% كمالك أصلي وأوحد بنقرة زر واحدة دون قيود.</p>
+      </div>
+    </div>
+
+    <!-- Mode Selector Cards -->
+    <div class="modes-grid">
+      
+      <!-- Option A: Send & Invite -->
+      <div class="mode-card active" id="cardSend" onclick="switchMode('send')">
+        <div class="card-icon">📤</div>
+        <h3>الخطوة 1: إرسال الملفات ودعوة المستلم</h3>
+        <p>مشاركة كافة ملفاتك وإرسال إشعارات التملّك إلى البريد الإلكتروني المستهدف.</p>
+        <span class="mode-tag cyan">Send & Invite</span>
+      </div>
+
+      <!-- Option B: Claim 100% Ownership -->
+      <div class="mode-card" id="cardCopy" onclick="switchMode('copy')">
+        <div class="card-icon">👑</div>
+        <h3>الخطوة 2: تملّك الملفات 100% فوراً</h3>
+        <p>استنسخ الملفات المشاركة معك فوراً واحفظها في حسابك كمالك رئيسي مطلق 100%.</p>
+        <span class="mode-tag success">Claim 100% Ownership</span>
+      </div>
+
+    </div>
+
+    <!-- Active Action Panel -->
+    <div class="glass-panel">
+      
+      <div class="panel-header">
+        <h3 id="panelTitle">📤 الخطوة 1: إرسال الملفات إلى بريد المستلم</h3>
+        <p id="panelSubtitle">أدخل بريد المستلم للبدء في مشاركة وإرسال إشعارات التملّك فورا.</p>
+      </div>
+
+      <div class="panel-body">
+        
+        <!-- Target Email Input (Only shown in Send mode) -->
+        <div class="input-group" id="emailInputGroup">
+          <label for="targetEmail">البريد الإلكتروني للمستلم (Target Email):</label>
+          <input type="email" id="targetEmail" placeholder="example@gmail.com" autocomplete="off">
+        </div>
+
+        <div class="input-row">
+          <div class="input-group shrink">
+            <label for="batchSize">حجم الدفعة (Batch Size):</label>
+            <select id="batchSize">
+              <option value="50">50 ملف</option>
+              <option value="100" selected>100 ملف (موصى به)</option>
+              <option value="250">250 ملف</option>
+              <option value="500">500 ملف</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Master Action Button -->
+        <button id="executeBtn" class="btn btn-primary btn-block" onclick="executeCurrentAction()">
+          <span class="btn-glow"></span>
+          <span id="executeBtnText">🚀 بدء العملية الآن</span>
+        </button>
+
+      </div>
+    </div>
+
+    <!-- Real-time Stats & Console -->
+    <div class="console-section">
+      
+      <div class="stats-row">
+        <div class="stat-card">
+          <span class="stat-label">الملفات المعالجة</span>
+          <span class="stat-value" id="statProcessed">0</span>
+        </div>
+        <div class="stat-card success">
+          <span class="stat-label">الملكية 100% (نجاح)</span>
+          <span class="stat-value" id="statSuccess">0</span>
+        </div>
+        <div class="stat-card warning">
+          <span class="stat-label">الملفات المستثناة</span>
+          <span class="stat-value" id="statSkipped">0</span>
+        </div>
+      </div>
+
+      <!-- Realtime Execution Terminal -->
+      <div class="terminal-card">
+        <div class="terminal-header">
+          <span>📟 سجل التنفيذ المباشر (Live Terminal Logs)</span>
+          <button class="btn-clear" onclick="clearConsole()">تفريغ السجل</button>
+        </div>
+        <div class="terminal-body" id="consoleLog">
+          <div class="log-line info">[System] منظومة DriveTransfer Pro جاهزة للاستخدام...</div>
+        </div>
+      </div>
+
+    </div>
+
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

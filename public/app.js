@@ -1,0 +1,155 @@
+/**
+ * DriveTransfer Pro - 100% Ownership Engine Client Logic
+ */
+
+let activeMode = 'send'; // 'send' | 'copy'
+let currentTheme = 'dark';
+
+document.addEventListener('DOMContentLoaded', () => {
+  checkServerStatus();
+});
+
+// 1. Theme Toggle
+function toggleTheme() {
+  const html = document.documentElement;
+  currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
+  html.setAttribute('data-theme', currentTheme);
+  document.getElementById('themeIcon').textContent = currentTheme === 'dark' ? '🌙' : '☀️';
+}
+
+// 2. Mode Switcher
+function switchMode(mode) {
+  activeMode = mode;
+  document.querySelectorAll('.mode-card').forEach(card => card.classList.remove('active'));
+
+  const cardSend = document.getElementById('cardSend');
+  const cardCopy = document.getElementById('cardCopy');
+
+  const title = document.getElementById('panelTitle');
+  const subtitle = document.getElementById('panelSubtitle');
+  const btnText = document.getElementById('executeBtnText');
+  const emailGroup = document.getElementById('emailInputGroup');
+
+  if (mode === 'send') {
+    cardSend.classList.add('active');
+    title.textContent = '📤 الخطوة 1: إرسال الملفات ودعوة المستلم';
+    subtitle.textContent = 'أدخل بريد المستلم للبدء في مشاركة الملفات وإرسال إشعارات التملّك فوراً.';
+    btnText.textContent = '🚀 بدء عملية الإرسال والمشاركة الآن';
+    emailGroup.style.display = 'block';
+  } else if (mode === 'copy') {
+    cardCopy.classList.add('active');
+    title.textContent = '👑 الخطوة 2: تملّك الملفات 100% (Claim 100% Ownership)';
+    subtitle.textContent = 'سيتم نسخ كافة الملفات المشاركة معك وتملكها 100% بنقرة واحدة في مجلد 📁 100% Owned Files.';
+    btnText.textContent = '⚡ تملّك واستنسخ جميع الملفات 100% الآن';
+    emailGroup.style.display = 'none';
+  }
+}
+
+// 3. Google OAuth Redirect
+async function handleGoogleAuth() {
+  try {
+    const res = await fetch('/api/auth-url');
+    const data = await res.json();
+
+    if (data.url && data.isConfigured) {
+      window.location.href = data.url;
+    } else {
+      appendLog('[OAuth Config] يرجى التأكد من إضافة GOOGLE_CLIENT_ID في ملف .env.', 'warning');
+      alert('يرجى التحقق من إعدادات OAuth في ملف .env!');
+    }
+  } catch (err) {
+    appendLog('[Error] تعذر الاتصال بخادم OAuth: ' + err.message, 'error');
+  }
+}
+
+// 4. Check Server Status & Connected Account Email
+async function checkServerStatus() {
+  try {
+    const res = await fetch('/api/status');
+    const data = await res.json();
+
+    const userEmailText = document.getElementById('userEmailText');
+    const statusDot = document.getElementById('statusDot');
+
+    if (data.authenticated) {
+      statusDot.className = 'status-dot success';
+      userEmailText.textContent = `متصل: ${data.email || 'حساب Google Active'}`;
+      appendLog(`[Status] متصل بنجاح بحساب Google Drive: (${data.email || 'OAuth Active'})`, 'success');
+    } else {
+      statusDot.className = 'status-dot warning';
+      userEmailText.textContent = 'غير متصل (اضغط ربط حساب Google)';
+      appendLog('[Status] لم يتم ربط حساب Google بعد. اضغط "ربط حساب Google" للبدء.', 'warning');
+    }
+  } catch (e) {
+    appendLog('[System] الخادم المحلي يعمل وجاهز لاستقبال الطلبات.', 'info');
+  }
+}
+
+// 5. Main Action Execution
+async function executeCurrentAction() {
+  const btn = document.getElementById('executeBtn');
+  btn.disabled = true;
+
+  const targetEmail = document.getElementById('targetEmail').value.trim();
+  const batchSize = document.getElementById('batchSize').value;
+
+  if (activeMode === 'send' && (!targetEmail || !targetEmail.includes('@'))) {
+    alert('يرجى كتابة بريد إلكتروني صحيح للمستلم!');
+    btn.disabled = false;
+    return;
+  }
+
+  appendLog(`[Start] بدء تنفيذ عملية (${activeMode.toUpperCase()})...`, 'info');
+
+  let endpoint = '/api/transfer-ownership';
+  let payload = { targetEmail, batchSize };
+
+  if (activeMode === 'copy') {
+    endpoint = '/api/copy-shared';
+    payload = {};
+  }
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    const result = await res.json();
+
+    if (result.success) {
+      appendLog(`[Success] ${result.message}`, 'success');
+
+      if (activeMode === 'copy') {
+        appendLog(`[🎉 100% Owned] تم تملّك (${result.copiedCount}) ملف بنسبة 100% وحفظها في مجلد: ${result.folderName}`, 'success');
+      }
+
+      // Update Live UI Stats
+      const count = result.transferredCount || result.copiedCount || 0;
+      document.getElementById('statProcessed').textContent = count + (result.skippedCount || 0);
+      document.getElementById('statSuccess').textContent = count;
+      document.getElementById('statSkipped').textContent = result.skippedCount || 0;
+    } else {
+      appendLog(`[Error] ${result.message}`, 'error');
+    }
+  } catch (err) {
+    appendLog(`[Error] فشل الاتصال بالخادم: ${err.message}`, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// 6. Console Log Helper
+function appendLog(msg, type = 'info') {
+  const consoleLog = document.getElementById('consoleLog');
+  const line = document.createElement('div');
+  line.className = `log-line ${type}`;
+  line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  consoleLog.appendChild(line);
+  consoleLog.scrollTop = consoleLog.scrollHeight;
+}
+
+function clearConsole() {
+  document.getElementById('consoleLog').innerHTML = '<div class="log-line info">[Console] تم تفريغ السجل...</div>';
+}

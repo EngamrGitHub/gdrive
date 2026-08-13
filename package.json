@@ -1,0 +1,43 @@
+{
+  "name": "gdrive-ownership-suite-node",
+  "version": "2.1.0",
+  "description": "Fully automated email-driven Google Drive ownership transfer system (24/7 IMAP IDLE worker + dashboard)",
+  "main": "server.js",
+  "scripts": {
+    "build": "node --check server.js && node --check worker.js",
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "worker": "node worker.js",
+    "worker:watch": "node --watch worker.js",
+    "db:migrate": "node src/db/migrate.js",
+    "pm2:start": "pm2 start ecosystem.config.cjs",
+    "pm2:stop": "pm2 stop ecosystem.config.cjs",
+    "pm2:logs": "pm2 logs gdrive-worker --lines 100",
+    "pm2:status": "pm2 status"
+  },
+  "keywords": [
+    "google-drive",
+    "ownership-transfer",
+    "nodejs",
+    "express",
+    "imap",
+    "automation",
+    "imapflow",
+    "sqlite"
+  ],
+  "author": "Antigravity AI",
+  "license": "MIT",
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "googleapis": "^137.1.0",
+    "imapflow": "^1.7.0",
+    "mailparser": "^3.7.0",
+    "pino": "^9.4.0",
+    "pino-pretty": "^11.2.2"
+  },
+  "devDependencies": {
+    "pm2": "^5.4.3"
+  }
+}

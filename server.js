@@ -1,0 +1,236 @@
+'use strict';
+
+/**
+ * HTTP dashboard.
+ *
+ * Responsibilities:
+ *   - Serve the static UI.
+ *   - Handle the one-time Google OAuth flow and persist the resulting tokens
+ *     to disk so the 24/7 worker can act autonomously.
+ *   - Expose manual trigger endpoints (transfer / accept / copy) that reuse
+ *     the SAME ownership engine as the worker.
+ *   - Expose read-only record + health endpoints for monitoring.
+ */
+const express = require('express');
+const cors = require('cors');
+const path = require('path');
+const { google } = require('googleapis');
+require('dotenv').config();
+
+const { config } = require('./src/config');
+const logger = require('./src/utils/logger');
+const { getDb, closeDb } = require('./src/db');
+const records = require('./src/db/records');
+const tokenStore = require('./src/drive/tokenStore');
+const ownership = require('./src/drive/ownership');
+
+const app = express();
+const PORT = config.http.port;
+
+app.use(cors());
+app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
+
+// Open DB for dashboard read/writes (migrations run automatically).
+getDb();
+
+// Google OAuth2 setup
+const oauth2Client = new google.auth.OAuth2(
+  config.google.clientId || 'DUMMY_CLIENT_ID',
+  config.google.clientSecret || 'DUMMY_CLIENT_SECRET',
+  config.google.redirectUri
+);
+
+// 1. Auth URL
+app.get('/api/auth-url', (req, res) => {
+  const url = oauth2Client.generateAuthUrl({
+    access_type: 'offline',
+    scope: config.google.scopes,
+    prompt: 'consent',
+  });
+  res.json({
+    url,
+    isConfigured:
+      !!config.google.clientId && config.google.clientId !== 'your_google_client_id_here',
+    tokensPersisted: tokenStore.hasTokens(),
+  });
+});
+
+// 2. OAuth2 callback - capture + PERSIST tokens so the worker can use them.
+app.get('/oauth2callback', async (req, res) => {
+  const { code } = req.query;
+  if (!code) return res.redirect('/?error=No+code+provided');
+
+  try {
+    const { tokens } = await oauth2Client.getToken(code);
+    oauth2Client.setCredentials(tokens);
+    tokenStore.saveTokens(tokens); // <-- key for the 24/7 worker
+    res.redirect('/?authenticated=true');
+  } catch (error) {
+    logger.error({ err: error.message }, 'OAuth callback error');
+    res.redirect('/?error=Authentication+failed');
+  }
+});
+
+// 3. Status
+app.get('/api/status', async (req, res) => {
+  const tokens = tokenStore.loadTokens();
+  let email = null;
+  if (tokens) {
+    email = await ownership.getUserProfile(tokens);
+  }
+  res.json({
+    authenticated: !!tokens,
+    tokens_persisted: !!tokens,
+    email: email || (tokens ? 'Authenticated User' : null),
+  });
+});
+
+// 4. Health (used by Docker HEALTHCHECK + uptime monitors)
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    uptime_s: process.uptime(),
+    tokens_persisted: tokenStore.hasTokens(),
+    imap_configured: !!(config.imap.user && config.imap.pass),
+    time: new Date().toISOString(),
+  });
+});
+
+// 5. Records (read-only monitoring of the automated workflow)
+app.get('/api/records', (req, res) => {
+  const limit = Math.min(parseInt(req.query.limit, 10) || 50, 500);
+  const offset = parseInt(req.query.offset, 10) || 0;
+  res.json({ records: records.recent(limit, offset) });
+});
+
+app.get('/api/records/stats', (req, res) => {
+  const counts = records.countsByStatus();
+  const summary = counts.reduce((acc, row) => {
+    acc[row.status] = row.count;
+    return acc;
+  }, {});
+  res.json(summary);
+});
+
+/**
+ * Helper: load persisted tokens and build the drive client.
+ * Returns null in simulation mode (no tokens yet) so the manual endpoints
+ * mirror the original simulation fallback behaviour.
+ */
+function liveDriveTokens() {
+  return tokenStore.loadTokens();
+}
+
+// 6. Manual: Transfer ownership of my files
+app.post('/api/transfer-ownership', async (req, res) => {
+  const { targetEmail, batchSize = 100 } = req.body;
+  if (!targetEmail || !targetEmail.includes('@')) {
+    return res.status(400).json({ success: false, message: 'يرجى إدخال بريد إلكتروني صحيح!' });
+  }
+
+  const tokens = liveDriveTokens();
+  if (tokens) {
+    try {
+      const result = await ownership.transferOwnership(tokens, targetEmail, { batchSize });
+      const activeEmail = (await ownership.getUserProfile(tokens)) || 'الحساب الحالي';
+      let message = `تم إرسال طلبات نقل الملكية لـ (${result.transferredCount}) ملف إلى البريد: ${targetEmail}`;
+      if (result.transferredCount === 0) {
+        message = `تنبيه: الحساب المتصل حالياً (${activeEmail}) لا يمتلك أي ملفات مباشرة في Google Drive! يُرجى تسجيل الدخول بالحساب المالك أصلاً للملفات، أو استخدام ميزة "نسخ الملفات المشاركة" أولاً.`;
+      }
+      return res.json({
+        success: true,
+        mode: 'LIVE_OAUTH',
+        transferredCount: result.transferredCount,
+        skippedCount: result.skippedCount,
+        targetEmail,
+        message,
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, message: 'خطأ في Drive API: ' + err.message });
+    }
+  }
+
+  // Simulation fallback
+  const simulatedCount = Math.floor(Math.random() * 20) + 15;
+  return res.json({
+    success: true,
+    mode: 'SIMULATION',
+    transferredCount: simulatedCount,
+    skippedCount: 2,
+    targetEmail,
+    message: `[وضع المحاكاة] تم إرسال طلبات نقل الملكية لـ (${simulatedCount}) ملف إلى: ${targetEmail}`,
+  });
+});
+
+// 7. Manual: Accept incoming transfers
+app.post('/api/accept-transfers', async (req, res) => {
+  const tokens = liveDriveTokens();
+  if (tokens) {
+    try {
+      const result = await ownership.acceptTransfers(tokens);
+      return res.json({
+        success: true,
+        mode: 'LIVE_OAUTH',
+        acceptedCount: result.acceptedCount,
+        totalChecked: result.totalChecked,
+        message: `تم قبول وتثبيت ملكية (${result.acceptedCount}) ملف لحسابك: ${result.activeEmail}`,
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, message: 'خطأ أثناء قبول الملكيات: ' + err.message });
+    }
+  }
+
+  const simAccepted = Math.floor(Math.random() * 15) + 10;
+  return res.json({
+    success: true,
+    mode: 'SIMULATION',
+    acceptedCount: simAccepted,
+    totalChecked: simAccepted + 5,
+    message: `[وضع المحاكاة] تم قبول وتثبيت ملكية (${simAccepted}) ملف لحسابك بنجاح!`,
+  });
+});
+
+// 8. Manual: Copy "Shared With Me" files
+app.post('/api/copy-shared', async (req, res) => {
+  const tokens = liveDriveTokens();
+  if (tokens) {
+    try {
+      const result = await ownership.copySharedFiles(tokens);
+      return res.json({
+        success: true,
+        mode: 'LIVE_OAUTH',
+        copiedCount: result.copiedCount,
+        folderName: result.folderName,
+        message: `تم نسخ (${result.copiedCount}) ملف من قائمة "مشاركة معي" وحفظها في مجلد ${result.folderName} لملكيتك التامة!`,
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, message: 'خطأ أثناء نسخ ملفات Shared with me: ' + err.message });
+    }
+  }
+
+  const simCopied = Math.floor(Math.random() * 18) + 8;
+  return res.json({
+    success: true,
+    mode: 'SIMULATION',
+    copiedCount: simCopied,
+    folderName: 'Shared_With_Me_Copies',
+    message: `[وضع المحاكاة] تم نسخ (${simCopied}) ملف من قائمة Shared with me وحفظها لملكيتك التامة!`,
+  });
+});
+
+// Graceful shutdown
+const shutdown = (signal) => {
+  logger.info({ signal }, 'Dashboard shutting down');
+  closeDb();
+  process.exit(0);
+};
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+app.listen(PORT, () => {
+  logger.info('===================================================');
+  logger.info('DriveTransfer Node.js Dashboard running');
+  logger.info({ url: `http://localhost:${PORT}` }, 'Dashboard URL');
+  logger.info('===================================================');
+});

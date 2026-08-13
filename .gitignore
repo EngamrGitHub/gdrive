@@ -1,0 +1,8 @@
+node_modules/
+.env
+.env.local
+data/
+logs/
+scratch/
+*.log
+.DS_Store
