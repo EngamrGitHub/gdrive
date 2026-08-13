@@ -206,7 +206,7 @@ app.post('/api/copy-shared', async (req, res) => {
         mode: 'LIVE_OAUTH',
         copiedCount: result.copiedCount,
         folderName: result.folderName,
-        message: `تم نسخ (${result.copiedCount}) ملف من قائمة "مشاركة معي" وحفظها في مجلد ${result.folderName} لملكيتك التامة!`,
+        message: result.message || `تم نسخ (${result.copiedCount}) ملف وحفظها في مجلد ${result.folderName} لملكيتك التامة!`,
       });
     } catch (err) {
       return res.status(500).json({ success: false, message: 'خطأ أثناء نسخ ملفات Shared with me: ' + err.message });
