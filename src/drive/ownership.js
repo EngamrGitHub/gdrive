@@ -76,141 +76,117 @@ async function transferOwnership(tokens, targetEmail, opts = {}) {
       pageToken: pageToken || undefined,
     });
 
-    for (const file of response.data.files || []) {
-      try {
-        // ---------------------------------------------------------------------
-        // STEP A: Check existing permissions for targetEmail on this file
-        // ---------------------------------------------------------------------
-        const permList = await drive.permissions.list({
-          fileId: file.id,
-          fields: 'permissions(id, role, emailAddress, pendingOwner)',
-        });
+    const filesChunked = response.data.files || [];
+    const CONCURRENCY = 5;
 
-        let existingPerm = (permList.data.permissions || []).find(
-          (p) => p.emailAddress && p.emailAddress.toLowerCase() === cleanTargetEmail.toLowerCase()
-        );
-
-        // If targetEmail does not have existing access, grant 'writer' role first
-        if (!existingPerm) {
+    for (let i = 0; i < filesChunked.length; i += CONCURRENCY) {
+      const chunk = filesChunked.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (file) => {
           try {
-            logger.info(
-              { fileId: file.id, fileName: file.name, targetEmail: cleanTargetEmail },
-              'Step A: Granting initial writer permission with notification email...'
-            );
-            const createdWriter = await drive.permissions.create({
+            // STEP A: Check existing permissions for targetEmail on this file
+            const permList = await drive.permissions.list({
               fileId: file.id,
-              // QUERY PARAMETER 1: Explicitly force Google to dispatch invitation/notification email
-              sendNotificationEmail: true,
-              requestBody: {
-                role: 'writer',
-                type: 'user',
-                emailAddress: cleanTargetEmail,
-              },
+              fields: 'permissions(id, role, emailAddress, pendingOwner)',
             });
-            existingPerm = createdWriter.data;
-          } catch (writerErr) {
-            logger.warn(
-              { fileId: file.id, fileName: file.name, err: writerErr.message },
-              'Step A Notice: Direct writer grant error (proceeding to ownership step)...'
-            );
-          }
-        }
 
-        // ---------------------------------------------------------------------
-        // STEP B: Attempt Direct Ownership Transfer or Pending Owner Creation
-        // ---------------------------------------------------------------------
-        try {
-          if (existingPerm && existingPerm.id) {
-            logger.info(
-              { fileId: file.id, fileName: file.name, permissionId: existingPerm.id },
-              'Step B: Updating existing permission to owner role...'
+            let existingPerm = (permList.data.permissions || []).find(
+              (p) => p.emailAddress && p.emailAddress.toLowerCase() === cleanTargetEmail.toLowerCase()
             );
-            await drive.permissions.update({
-              fileId: file.id,
-              permissionId: existingPerm.id,
-              // QUERY PARAMETER: Required by Drive API v3 when transferring ownership
-              transferOwnership: true,
-              // QUERY PARAMETER: Explicitly force email dispatch for transfer invite
-              sendNotificationEmail: true,
-              requestBody: {
-                role: 'owner',
-              },
-            });
-          } else {
-            logger.info(
-              { fileId: file.id, fileName: file.name, targetEmail: cleanTargetEmail },
-              'Step B: Creating new owner permission directly...'
-            );
-            await drive.permissions.create({
-              fileId: file.id,
-              // QUERY PARAMETER: Required by Drive API v3 when assigning role: 'owner'
-              transferOwnership: true,
-              // QUERY PARAMETER: Explicitly force email dispatch for transfer invite
-              sendNotificationEmail: true,
-              requestBody: {
-                role: 'owner',
-                type: 'user',
-                emailAddress: cleanTargetEmail,
-              },
-            });
-          }
-          transferredCount++;
-        } catch (ownerErr) {
-          // -------------------------------------------------------------------
-          // STEP C: Handle Pending Owner / Domain Boundary Restrictions
-          // In Google Drive API v3, external transfers or Workspace policies
-          // require a pending owner state or throw cannotTransferOwnershipToAnotherDomain.
-          // -------------------------------------------------------------------
-          const errMsg = ownerErr.message || '';
-          const isDomainErr =
-            errMsg.includes('cannotTransferOwnershipToAnotherDomain') ||
-            ownerErr.code === 403 ||
-            errMsg.toLowerCase().includes('domain');
 
-          if (isDomainErr || errMsg.includes('pendingOwner')) {
-            logger.info(
-              { fileId: file.id, fileName: file.name, targetEmail: cleanTargetEmail },
-              'Step C: Fallback to pendingOwner request with notification email...'
+            if (!existingPerm) {
+              try {
+                logger.info(
+                  { fileId: file.id, fileName: file.name, targetEmail: cleanTargetEmail },
+                  'Step A: Granting initial writer permission with notification email...'
+                );
+                const createdWriter = await drive.permissions.create({
+                  fileId: file.id,
+                  sendNotificationEmail: true,
+                  requestBody: {
+                    role: 'writer',
+                    type: 'user',
+                    emailAddress: cleanTargetEmail,
+                  },
+                });
+                existingPerm = createdWriter.data;
+              } catch (writerErr) {
+                logger.warn(
+                  { fileId: file.id, fileName: file.name, err: writerErr.message },
+                  'Step A Notice: Direct writer grant error...'
+                );
+              }
+            }
+
+            // STEP B: Attempt Direct Ownership Transfer or Pending Owner Creation
+            try {
+              if (existingPerm && existingPerm.id) {
+                logger.info(
+                  { fileId: file.id, fileName: file.name, permissionId: existingPerm.id },
+                  'Step B: Updating existing permission to owner role...'
+                );
+                await drive.permissions.update({
+                  fileId: file.id,
+                  permissionId: existingPerm.id,
+                  transferOwnership: true,
+                  sendNotificationEmail: true,
+                  requestBody: {
+                    role: 'owner',
+                  },
+                });
+              } else {
+                logger.info(
+                  { fileId: file.id, fileName: file.name, targetEmail: cleanTargetEmail },
+                  'Step B: Creating new owner permission directly...'
+                );
+                await drive.permissions.create({
+                  fileId: file.id,
+                  transferOwnership: true,
+                  sendNotificationEmail: true,
+                  requestBody: {
+                    role: 'owner',
+                    type: 'user',
+                    emailAddress: cleanTargetEmail,
+                  },
+                });
+              }
+              transferredCount++;
+            } catch (ownerErr) {
+              const errMsg = ownerErr.message || '';
+              const isDomainErr =
+                errMsg.includes('cannotTransferOwnershipToAnotherDomain') ||
+                ownerErr.code === 403 ||
+                errMsg.toLowerCase().includes('domain');
+
+              if (isDomainErr || errMsg.includes('pendingOwner')) {
+                logger.info(
+                  { fileId: file.id, fileName: file.name, targetEmail: cleanTargetEmail },
+                  'Step C: Fallback to pendingOwner request with notification email...'
+                );
+                await drive.permissions.create({
+                  fileId: file.id,
+                  pendingOwner: true,
+                  sendNotificationEmail: true,
+                  requestBody: {
+                    role: 'writer',
+                    type: 'user',
+                    emailAddress: cleanTargetEmail,
+                  },
+                });
+                transferredCount++;
+              } else {
+                throw ownerErr;
+              }
+            }
+          } catch (err) {
+            skippedCount++;
+            logger.error(
+              { fileId: file.id, fileName: file.name, targetEmail, error: err.message },
+              'Error occurred during file ownership transfer execution'
             );
-            await drive.permissions.create({
-              fileId: file.id,
-              // QUERY PARAMETER: Signals Google Drive to initiate pending ownership request
-              pendingOwner: true,
-              // QUERY PARAMETER: Explicitly force email notification dispatch to target user
-              sendNotificationEmail: true,
-              requestBody: {
-                role: 'writer',
-                type: 'user',
-                emailAddress: cleanTargetEmail,
-              },
-            });
-            transferredCount++;
-          } else {
-            throw ownerErr; // Re-throw non-domain unexpected errors to outer catch block
           }
-        }
-      } catch (err) {
-        skippedCount++;
-        // ---------------------------------------------------------------------
-        // Detailed Error Handling for Domain & Auth Restrictions
-        // ---------------------------------------------------------------------
-        if (err.message && err.message.includes('cannotTransferOwnershipToAnotherDomain')) {
-          logger.error(
-            { fileId: file.id, fileName: file.name, targetEmail, error: err.message },
-            'Domain Boundary Error: Google Workspace policy prevents direct ownership transfer outside domain. Pending invite sent.'
-          );
-        } else if (err.code === 403 || (err.message && err.message.toLowerCase().includes('insufficient'))) {
-          logger.error(
-            { fileId: file.id, fileName: file.name, targetEmail, error: err.message },
-            'Authorization Error (403): Insufficient privileges to alter permissions on this file.'
-          );
-        } else {
-          logger.error(
-            { fileId: file.id, fileName: file.name, targetEmail, error: err.message },
-            'Error occurred during file ownership transfer execution'
-          );
-        }
-      }
+        })
+      );
     }
     pageToken = response.data.nextPageToken;
   } while (pageToken);
@@ -310,6 +286,8 @@ async function copySharedFiles(tokens) {
   const folderQuery = await drive.files.list({
     q: `name = '${folderName}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
     fields: 'files(id, name)',
+    supportsAllDrives: true,
+    includeItemsFromAllDrives: true,
   });
 
   let targetFolderId;
@@ -317,6 +295,7 @@ async function copySharedFiles(tokens) {
     targetFolderId = folderQuery.data.files[0].id;
   } else {
     const newFolder = await drive.files.create({
+      supportsAllDrives: true,
       requestBody: { name: folderName, mimeType: 'application/vnd.google-apps.folder' },
       fields: 'id',
     });
@@ -325,6 +304,7 @@ async function copySharedFiles(tokens) {
 
   let pageToken = null;
   let copiedCount = 0;
+  let skippedCount = 0;
 
   do {
     const response = await drive.files.list({
@@ -336,22 +316,35 @@ async function copySharedFiles(tokens) {
       pageToken: pageToken || undefined,
     });
 
-    for (const file of response.data.files || []) {
-      try {
-        const cleanName = file.name.startsWith('100% Owned - ') ? file.name : `100% Owned - ${file.name}`;
-        await drive.files.copy({
-          fileId: file.id,
-          requestBody: { name: cleanName, parents: [targetFolderId] },
-        });
-        copiedCount++;
-      } catch (e) {
-        logger.warn({ fileId: file.id, fileName: file.name, err: e.message }, 'Failed to copy shared file');
-      }
+    const filesChunked = response.data.files || [];
+    const CONCURRENCY = 5;
+
+    for (let i = 0; i < filesChunked.length; i += CONCURRENCY) {
+      const chunk = filesChunked.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (file) => {
+          try {
+            const cleanName = file.name.startsWith('100% Owned - ') ? file.name : `100% Owned - ${file.name}`;
+            await drive.files.copy({
+              fileId: file.id,
+              supportsAllDrives: true,
+              requestBody: { name: cleanName, parents: [targetFolderId] },
+            });
+            copiedCount++;
+          } catch (e) {
+            skippedCount++;
+            logger.warn({ fileId: file.id, fileName: file.name, err: e.message }, 'Skipping file with copy restrictions');
+          }
+        })
+      );
     }
     pageToken = response.data.nextPageToken;
   } while (pageToken);
 
   let message = `تم نسخ (${copiedCount}) ملف من القائمة وحفظها في مجلد ${folderName} لملكيتك التامة!`;
+  if (skippedCount > 0) {
+    message += ` (تم تخطي ${skippedCount} ملف بسبب حظر النسخ من المالك الأصلي).`;
+  }
 
   if (copiedCount === 0) {
     const ownedRes = await drive.files.list({
