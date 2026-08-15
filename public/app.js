@@ -85,6 +85,38 @@ async function checkServerStatus() {
   }
 }
 
+let pollTimer = null;
+
+function startJobPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+
+  pollTimer = setInterval(async () => {
+    try {
+      const res = await fetch('/api/job-status');
+      const job = await res.json();
+
+      const count = job.transferredCount || job.copiedCount || 0;
+      document.getElementById('statProcessed').textContent = count + (job.skippedCount || 0);
+      document.getElementById('statSuccess').textContent = count;
+      document.getElementById('statSkipped').textContent = job.skippedCount || 0;
+
+      if (job.running) {
+        appendLog(`[Progress ⏳] المعالجة جارية في الخلفية: (${count}) ملف منسوخ ومملوك حتى الآن...`, 'info');
+      } else {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        document.getElementById('executeBtn').disabled = false;
+
+        if (job.status === 'completed') {
+          appendLog(`[🎉 النجاح النهائي 100%] ${job.message}`, 'success');
+        } else if (job.status === 'failed') {
+          appendLog(`[Error] ${job.message}`, 'error');
+        }
+      }
+    } catch (_) {}
+  }, 2000);
+}
+
 // 5. Main Action Execution
 async function executeCurrentAction() {
   const btn = document.getElementById('executeBtn');
@@ -118,30 +150,34 @@ async function executeCurrentAction() {
 
     const contentType = res.headers.get('content-type') || '';
     if (!res.ok || !contentType.includes('application/json')) {
-      appendLog('[Notice] جارٍ معالجة الدفعة الكبيرة في خلفية Google Drive... يُرجى الانتظار بضع ثوانٍ ثم تحديث الصفحة لرؤية النتيجة.', 'warning');
+      appendLog('[Notice] جارٍ المعالجة في خلفية Google Drive... تابع العداد المباشر بالأسفل.', 'info');
+      startJobPolling();
       return;
     }
 
     const result = await res.json();
 
     if (result.success) {
-      appendLog(`[Success] ${result.message}`, 'success');
+      appendLog(`[Started] ${result.message}`, 'success');
 
-      if (activeMode === 'copy') {
-        appendLog(`[🎉 100% Owned] تم تملّك (${result.copiedCount}) ملف بنسبة 100% وحفظها في مجلد: ${result.folderName}`, 'success');
+      if (result.async) {
+        startJobPolling();
+      } else {
+        if (activeMode === 'copy') {
+          appendLog(`[🎉 100% Owned] تم تملّك (${result.copiedCount}) ملف بنسبة 100% وحفظها في مجلد: ${result.folderName}`, 'success');
+        }
+        const count = result.transferredCount || result.copiedCount || 0;
+        document.getElementById('statProcessed').textContent = count + (result.skippedCount || 0);
+        document.getElementById('statSuccess').textContent = count;
+        document.getElementById('statSkipped').textContent = result.skippedCount || 0;
+        btn.disabled = false;
       }
-
-      // Update Live UI Stats
-      const count = result.transferredCount || result.copiedCount || 0;
-      document.getElementById('statProcessed').textContent = count + (result.skippedCount || 0);
-      document.getElementById('statSuccess').textContent = count;
-      document.getElementById('statSkipped').textContent = result.skippedCount || 0;
     } else {
       appendLog(`[Error] ${result.message}`, 'error');
+      btn.disabled = false;
     }
   } catch (err) {
     appendLog(`[Error] فشل الاتصال بالخادم: ${err.message}`, 'error');
-  } finally {
     btn.disabled = false;
   }
 }

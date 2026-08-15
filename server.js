@@ -126,6 +126,23 @@ function liveDriveTokens() {
   return tokenStore.loadTokens();
 }
 
+let activeJob = {
+  running: false,
+  type: null,
+  status: 'idle',
+  transferredCount: 0,
+  copiedCount: 0,
+  skippedCount: 0,
+  message: '',
+  error: null,
+  folderName: 'My Drive (المسار الأصلي المباشر)',
+  startedAt: null,
+};
+
+app.get('/api/job-status', (req, res) => {
+  res.json(activeJob);
+});
+
 // 6. Manual: Transfer ownership of my files
 app.post('/api/transfer-ownership', async (req, res) => {
   const { targetEmail, batchSize = 100 } = req.body;
@@ -135,24 +152,58 @@ app.post('/api/transfer-ownership', async (req, res) => {
 
   const tokens = liveDriveTokens();
   if (tokens) {
-    try {
-      const result = await ownership.transferOwnership(tokens, targetEmail, { batchSize });
-      const activeEmail = (await ownership.getUserProfile(tokens)) || 'الحساب الحالي';
-      let message = `تم إرسال طلبات نقل الملكية لـ (${result.transferredCount}) ملف إلى البريد: ${targetEmail}`;
-      if (result.transferredCount === 0) {
-        message = `تنبيه: الحساب المتصل حالياً (${activeEmail}) لا يمتلك أي ملفات مباشرة في Google Drive! يُرجى تسجيل الدخول بالحساب المالك أصلاً للملفات، أو استخدام ميزة "نسخ الملفات المشاركة" أولاً.`;
-      }
+    if (activeJob.running) {
       return res.json({
         success: true,
         mode: 'LIVE_OAUTH',
-        transferredCount: result.transferredCount,
-        skippedCount: result.skippedCount,
-        targetEmail,
-        message,
+        running: true,
+        message: 'هناك عملية سارية بالفعل في الخلفية! يُرجى الانتظار حتى تكتمل.',
       });
-    } catch (err) {
-      return res.status(500).json({ success: false, message: 'خطأ في Drive API: ' + err.message });
     }
+
+    activeJob = {
+      running: true,
+      type: 'transfer',
+      status: 'running',
+      transferredCount: 0,
+      copiedCount: 0,
+      skippedCount: 0,
+      message: `بدأت عملية نقل الملكية لـ ${targetEmail} في خلفية Google Drive...`,
+      error: null,
+      folderName: '',
+      startedAt: new Date().toISOString(),
+    };
+
+    ownership
+      .transferOwnership(tokens, targetEmail, { batchSize })
+      .then(async (result) => {
+        const activeEmail = (await ownership.getUserProfile(tokens)) || 'الحساب الحالي';
+        let msg = `تم إرسال طلبات نقل الملكية لـ (${result.transferredCount}) ملف إلى البريد: ${targetEmail}`;
+        if (result.transferredCount === 0) {
+          msg = `تنبيه: الحساب المتصل حالياً (${activeEmail}) لا يمتلك أي ملفات مباشرة في Google Drive! يُرجى تسجيل الدخول بالحساب المالك أصلاً للملفات، أو استخدام ميزة "نسخ الملفات المشاركة" أولاً.`;
+        }
+        activeJob.running = false;
+        activeJob.status = 'completed';
+        activeJob.transferredCount = result.transferredCount;
+        activeJob.skippedCount = result.skippedCount;
+        activeJob.message = msg;
+      })
+      .catch((err) => {
+        activeJob.running = false;
+        activeJob.status = 'failed';
+        activeJob.error = err.message;
+        activeJob.message = 'خطأ في Drive API: ' + err.message;
+      });
+
+    return res.json({
+      success: true,
+      mode: 'LIVE_OAUTH',
+      async: true,
+      transferredCount: 0,
+      skippedCount: 0,
+      targetEmail,
+      message: `🚀 بدأت عملية نقل الملكية لـ (${targetEmail}) في الخلفية بنجاح!`,
+    });
   }
 
   // Simulation fallback
@@ -197,21 +248,59 @@ app.post('/api/accept-transfers', async (req, res) => {
 
 // 8. Manual: Copy "Shared With Me" files
 app.post('/api/copy-shared', async (req, res) => {
-  req.setTimeout(300000);
   const tokens = liveDriveTokens();
   if (tokens) {
-    try {
-      const result = await ownership.copySharedFiles(tokens);
+    if (activeJob.running) {
       return res.json({
         success: true,
         mode: 'LIVE_OAUTH',
-        copiedCount: result.copiedCount,
-        folderName: result.folderName,
-        message: result.message || `تم نسخ (${result.copiedCount}) ملف وحفظها في مجلد ${result.folderName} لملكيتك التامة!`,
+        running: true,
+        message: 'هناك عملية نسخ سارية بالفعل في الخلفية! يُرجى الانتظار حتى تكتمل.',
       });
-    } catch (err) {
-      return res.status(500).json({ success: false, message: 'خطأ أثناء نسخ ملفات Shared with me: ' + err.message });
     }
+
+    activeJob = {
+      running: true,
+      type: 'copy',
+      status: 'running',
+      transferredCount: 0,
+      copiedCount: 0,
+      skippedCount: 0,
+      message: 'بدأت عملية تملّك واستنسخ الملفات في خلفية Google Drive...',
+      error: null,
+      folderName: 'My Drive (المسار الأصلي المباشر)',
+      startedAt: new Date().toISOString(),
+    };
+
+    ownership
+      .copySharedFiles(tokens, (prog) => {
+        activeJob.copiedCount = prog.copiedCount;
+        activeJob.skippedCount = prog.skippedCount;
+      })
+      .then((result) => {
+        activeJob.running = false;
+        activeJob.status = 'completed';
+        activeJob.copiedCount = result.copiedCount;
+        activeJob.folderName = result.folderName;
+        activeJob.message = result.message;
+        logger.info({ result }, 'Background copySharedFiles completed');
+      })
+      .catch((err) => {
+        activeJob.running = false;
+        activeJob.status = 'failed';
+        activeJob.error = err.message;
+        activeJob.message = 'خطأ أثناء نسخ ملفات Shared with me: ' + err.message;
+        logger.error({ err: err.message }, 'Background copySharedFiles error');
+      });
+
+    return res.json({
+      success: true,
+      mode: 'LIVE_OAUTH',
+      async: true,
+      copiedCount: 0,
+      folderName: 'My Drive (المسار الأصلي المباشر)',
+      message: '⚡ بدأت عملية تملّك واستنسخ جميع الملفات بنجاح! يتم التثبيت الآن في خلفية Google Drive.',
+    });
   }
 
   const simCopied = Math.floor(Math.random() * 18) + 8;

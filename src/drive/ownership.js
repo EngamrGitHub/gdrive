@@ -276,7 +276,7 @@ async function getUserProfile(tokens) {
  * @param {object} tokens
  * @returns {Promise<{copiedCount:number, folderName:string, activeEmail:string, message:string}>}
  */
-async function copySharedFiles(tokens) {
+async function copySharedFiles(tokens, onProgress) {
   const drive = buildDriveClient(tokens);
   if (!drive) throw new Error('No valid Google tokens supplied to copySharedFiles');
 
@@ -285,6 +285,14 @@ async function copySharedFiles(tokens) {
   let copiedCount = 0;
   let skippedCount = 0;
   let quotaExceeded = false;
+
+  const notifyProgress = () => {
+    if (typeof onProgress === 'function') {
+      try {
+        onProgress({ copiedCount, skippedCount });
+      } catch (_) {}
+    }
+  };
 
   const processedFiles = new Set();
   const folderMap = new Map(); // sharedFolderId -> destinationFolderId
@@ -337,8 +345,10 @@ async function copySharedFiles(tokens) {
                   requestBody: { name: item.name, parents: parentDestId ? [parentDestId] : [] },
                 });
                 copiedCount++;
+                notifyProgress();
               } catch (e) {
                 skippedCount++;
+                notifyProgress();
                 if (e.message && (e.message.includes('quota') || e.message.includes('storageQuotaExceeded'))) {
                   quotaExceeded = true;
                 }
@@ -398,8 +408,10 @@ async function copySharedFiles(tokens) {
                 requestBody: { name: item.name },
               });
               copiedCount++;
+              notifyProgress();
             } catch (e) {
               skippedCount++;
+              notifyProgress();
               if (e.message && (e.message.includes('quota') || e.message.includes('storageQuotaExceeded'))) {
                 quotaExceeded = true;
               }
