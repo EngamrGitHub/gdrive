@@ -116,6 +116,12 @@ async function executeCurrentAction() {
       body: JSON.stringify(payload)
     });
 
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      appendLog('[Notice] جارٍ معالجة الدفعة الكبيرة في خلفية Google Drive... يُرجى الانتظار بضع ثوانٍ ثم تحديث الصفحة لرؤية النتيجة.', 'warning');
+      return;
+    }
+
     const result = await res.json();
 
     if (result.success) {

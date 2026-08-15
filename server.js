@@ -197,6 +197,7 @@ app.post('/api/accept-transfers', async (req, res) => {
 
 // 8. Manual: Copy "Shared With Me" files
 app.post('/api/copy-shared', async (req, res) => {
+  req.setTimeout(300000);
   const tokens = liveDriveTokens();
   if (tokens) {
     try {
