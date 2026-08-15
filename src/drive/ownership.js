@@ -302,38 +302,51 @@ async function copySharedFiles(tokens) {
       });
 
       const items = res.data.files || [];
-      for (const item of items) {
-        if (item.mimeType === 'application/vnd.google-apps.folder') {
-          let destSubId = folderMap.get(item.id);
-          if (!destSubId) {
-            const sub = await drive.files.create({
-              supportsAllDrives: true,
-              requestBody: { name: item.name, mimeType: 'application/vnd.google-apps.folder', parents: parentDestId ? [parentDestId] : [] },
-              fields: 'id',
-            });
-            destSubId = sub.data.id;
-            folderMap.set(item.id, destSubId);
-          }
-          await copyItemsInFolder(item.id, destSubId);
-        } else if (item.mimeType !== 'application/vnd.google-apps.shortcut') {
-          if (!processedFiles.has(item.id)) {
-            processedFiles.add(item.id);
-            try {
-              await drive.files.copy({
-                fileId: item.id,
-                supportsAllDrives: true,
-                requestBody: { name: item.name, parents: parentDestId ? [parentDestId] : [] },
-              });
-              copiedCount++;
-            } catch (e) {
-              skippedCount++;
-              if (e.message && (e.message.includes('quota') || e.message.includes('storageQuotaExceeded'))) {
-                quotaExceeded = true;
-              }
-              logger.warn({ fileId: item.id, fileName: item.name, err: e.message }, 'Skipping file copy');
-            }
-          }
+      const folders = items.filter((i) => i.mimeType === 'application/vnd.google-apps.folder');
+      const files = items.filter(
+        (i) => i.mimeType !== 'application/vnd.google-apps.folder' && i.mimeType !== 'application/vnd.google-apps.shortcut'
+      );
+
+      // Process folders
+      for (const item of folders) {
+        let destSubId = folderMap.get(item.id);
+        if (!destSubId) {
+          const sub = await drive.files.create({
+            supportsAllDrives: true,
+            requestBody: { name: item.name, mimeType: 'application/vnd.google-apps.folder', parents: parentDestId ? [parentDestId] : [] },
+            fields: 'id',
+          });
+          destSubId = sub.data.id;
+          folderMap.set(item.id, destSubId);
         }
+        await copyItemsInFolder(item.id, destSubId);
+      }
+
+      // Process files in parallel chunks of 10
+      const CONCURRENCY = 10;
+      for (let i = 0; i < files.length; i += CONCURRENCY) {
+        const chunk = files.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          chunk.map(async (item) => {
+            if (!processedFiles.has(item.id)) {
+              processedFiles.add(item.id);
+              try {
+                await drive.files.copy({
+                  fileId: item.id,
+                  supportsAllDrives: true,
+                  requestBody: { name: item.name, parents: parentDestId ? [parentDestId] : [] },
+                });
+                copiedCount++;
+              } catch (e) {
+                skippedCount++;
+                if (e.message && (e.message.includes('quota') || e.message.includes('storageQuotaExceeded'))) {
+                  quotaExceeded = true;
+                }
+                logger.warn({ fileId: item.id, fileName: item.name, err: e.message }, 'Skipping file copy');
+              }
+            }
+          })
+        );
       }
       pageToken = res.data.nextPageToken;
     } while (pageToken);
@@ -352,38 +365,49 @@ async function copySharedFiles(tokens) {
     });
 
     const items = response.data.files || [];
-    for (const item of items) {
-      if (item.mimeType === 'application/vnd.google-apps.folder') {
-        let destSubId = folderMap.get(item.id);
-        if (!destSubId) {
-          const sub = await drive.files.create({
-            supportsAllDrives: true,
-            requestBody: { name: item.name, mimeType: 'application/vnd.google-apps.folder' },
-            fields: 'id',
-          });
-          destSubId = sub.data.id;
-          folderMap.set(item.id, destSubId);
-        }
-        await copyItemsInFolder(item.id, destSubId);
-      } else if (item.mimeType !== 'application/vnd.google-apps.shortcut') {
-        if (!processedFiles.has(item.id)) {
-          processedFiles.add(item.id);
-          try {
-            await drive.files.copy({
-              fileId: item.id,
-              supportsAllDrives: true,
-              requestBody: { name: item.name },
-            });
-            copiedCount++;
-          } catch (e) {
-            skippedCount++;
-            if (e.message && (e.message.includes('quota') || e.message.includes('storageQuotaExceeded'))) {
-              quotaExceeded = true;
-            }
-            logger.warn({ fileId: item.id, fileName: item.name, err: e.message }, 'Skipping file copy');
-          }
-        }
+    const folders = items.filter((i) => i.mimeType === 'application/vnd.google-apps.folder');
+    const files = items.filter(
+      (i) => i.mimeType !== 'application/vnd.google-apps.folder' && i.mimeType !== 'application/vnd.google-apps.shortcut'
+    );
+
+    for (const item of folders) {
+      let destSubId = folderMap.get(item.id);
+      if (!destSubId) {
+        const sub = await drive.files.create({
+          supportsAllDrives: true,
+          requestBody: { name: item.name, mimeType: 'application/vnd.google-apps.folder' },
+          fields: 'id',
+        });
+        destSubId = sub.data.id;
+        folderMap.set(item.id, destSubId);
       }
+      await copyItemsInFolder(item.id, destSubId);
+    }
+
+    const CONCURRENCY = 10;
+    for (let i = 0; i < files.length; i += CONCURRENCY) {
+      const chunk = files.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (item) => {
+          if (!processedFiles.has(item.id)) {
+            processedFiles.add(item.id);
+            try {
+              await drive.files.copy({
+                fileId: item.id,
+                supportsAllDrives: true,
+                requestBody: { name: item.name },
+              });
+              copiedCount++;
+            } catch (e) {
+              skippedCount++;
+              if (e.message && (e.message.includes('quota') || e.message.includes('storageQuotaExceeded'))) {
+                quotaExceeded = true;
+              }
+              logger.warn({ fileId: item.id, fileName: item.name, err: e.message }, 'Skipping file copy');
+            }
+          }
+        })
+      );
     }
     pageToken = response.data.nextPageToken;
   } while (pageToken);
