@@ -18,6 +18,7 @@ const logger = require('./src/utils/logger');
 const { getDb, closeDb } = require('./src/db');
 const { loadTokens } = require('./src/drive/tokenStore');
 const { startListener } = require('./src/email/listener');
+const { processMessage } = require('./src/queue/processor');
 let current = null;
 let backoff = config.worker.reconnectBackoffMs;
 let shuttingDown = false;
@@ -111,5 +112,3 @@ process.on('uncaughtException', (err) => {
   logger.error({ err: err.message, stack: err.stack }, 'uncaughtException - exiting');
   process.exit(1);
 });
-
-runLoop();
