@@ -140,7 +140,32 @@ let activeJob = {
 };
 
 app.get('/api/job-status', (req, res) => {
+  // Auto-reset stuck jobs if running longer than 10 minutes
+  if (activeJob.running && activeJob.startedAt) {
+    const elapsedMs = Date.now() - new Date(activeJob.startedAt).getTime();
+    if (elapsedMs > 10 * 60 * 1000) {
+      activeJob.running = false;
+      activeJob.status = 'failed';
+      activeJob.message = 'انتهت المهلة الزمنية للمعالجة الحالية. يمكنك البدء من جديد الآن.';
+    }
+  }
   res.json(activeJob);
+});
+
+app.post('/api/reset-job', (req, res) => {
+  activeJob = {
+    running: false,
+    type: null,
+    status: 'idle',
+    transferredCount: 0,
+    copiedCount: 0,
+    skippedCount: 0,
+    message: 'تم تفريغ وإعادة ضبط المهام.',
+    error: null,
+    folderName: '',
+    startedAt: null,
+  };
+  res.json({ success: true, message: 'تم إعادة ضبط حالة المهام بنجاح.' });
 });
 
 // 6. Manual: Transfer ownership of my files

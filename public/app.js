@@ -92,9 +92,13 @@ async function checkServerStatus() {
 }
 
 let pollTimer = null;
+let lastLoggedCount = -1;
+let lastLoggedStatus = '';
 
 function startJobPolling() {
   if (pollTimer) clearInterval(pollTimer);
+  lastLoggedCount = -1;
+  lastLoggedStatus = '';
 
   pollTimer = setInterval(async () => {
     try {
@@ -107,20 +111,27 @@ function startJobPolling() {
       document.getElementById('statSkipped').textContent = job.skippedCount || 0;
 
       if (job.running) {
-        appendLog(`[Progress] المعالجة جارية في الخلفية: (${count}) ملف منسوخ ومملوك حتى الآن...`, 'info');
+        // Only append a log line if count actually changes to avoid log spam
+        if (count !== lastLoggedCount) {
+          lastLoggedCount = count;
+          appendLog(`[Progress] المعالجة جارية في الخلفية: (${count}) ملف معالج...`, 'info');
+        }
       } else {
         clearInterval(pollTimer);
         pollTimer = null;
         document.getElementById('executeBtn').disabled = false;
 
-        if (job.status === 'completed') {
-          appendLog(`[النجاح النهائي 100%] ${job.message}`, 'success');
-        } else if (job.status === 'failed') {
-          appendLog(`[Error] ${job.message}`, 'error');
+        if (job.status !== lastLoggedStatus) {
+          lastLoggedStatus = job.status;
+          if (job.status === 'completed') {
+            appendLog(`[النجاح النهائي 100%] ${job.message}`, 'success');
+          } else if (job.status === 'failed') {
+            appendLog(`[Error] ${job.message}`, 'error');
+          }
         }
       }
     } catch (_) {}
-  }, 2000);
+  }, 2500);
 }
 
 // 5. Main Action Execution
