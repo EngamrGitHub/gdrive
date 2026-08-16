@@ -137,7 +137,7 @@ async function executeCurrentAction() {
     return;
   }
 
-  appendLog(`[Start] بدء تنفيذ عملية (${activeMode.toUpperCase()})...`, 'info');
+  appendLog(`[Start] بدء تنفيذ عملية (${activeMode.toUpperCase()}) المستهدفة للبريد: ${targetEmail || 'الحساب الحالي'}...`, 'info');
 
   let endpoint = '/api/transfer-ownership';
   let payload = { targetEmail, batchSize };
@@ -154,32 +154,25 @@ async function executeCurrentAction() {
       body: JSON.stringify(payload)
     });
 
-    const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.includes('application/json')) {
-      appendLog('[Notice] جارٍ المعالجة في خلفية Google Drive... تابع العداد المباشر بالأسفل.', 'info');
-      startJobPolling();
+    const result = await res.json().catch(() => ({}));
+
+    if (!res.ok || !result.success) {
+      const errorMsg = result.message || 'فشلت العملية! يُرجى التأكد من ربط حساب Google وتحديد بريد مستلم صحيح.';
+      appendLog(`[تنبيه] ${errorMsg}`, 'warning');
+      alert(errorMsg);
+      btn.disabled = false;
       return;
     }
 
-    const result = await res.json();
+    appendLog(`[Started] ${result.message}`, 'success');
 
-    if (result.success) {
-      appendLog(`[Started] ${result.message}`, 'success');
-
-      if (result.async) {
-        startJobPolling();
-      } else {
-        if (activeMode === 'copy') {
-          appendLog(`[100% Owned] تم تملّك (${result.copiedCount}) ملف بنسبة 100% وحفظها في مجلد: ${result.folderName}`, 'success');
-        }
-        const count = result.transferredCount || result.copiedCount || 0;
-        document.getElementById('statProcessed').textContent = count + (result.skippedCount || 0);
-        document.getElementById('statSuccess').textContent = count;
-        document.getElementById('statSkipped').textContent = result.skippedCount || 0;
-        btn.disabled = false;
-      }
+    if (result.async) {
+      startJobPolling();
     } else {
-      appendLog(`[Error] ${result.message}`, 'error');
+      const count = result.transferredCount || result.copiedCount || 0;
+      document.getElementById('statProcessed').textContent = count + (result.skippedCount || 0);
+      document.getElementById('statSuccess').textContent = count;
+      document.getElementById('statSkipped').textContent = result.skippedCount || 0;
       btn.disabled = false;
     }
   } catch (err) {
