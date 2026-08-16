@@ -56,13 +56,12 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
   const drive = buildDriveClient(tokens);
   if (!drive) throw new Error('No valid Google tokens supplied to transferOwnership');
 
-  const cleanTargetEmail = String(targetEmail || '').trim();
+  const cleanTargetEmail = String(targetEmail || '').trim().toLowerCase();
   if (!cleanTargetEmail || !cleanTargetEmail.includes('@')) {
     throw new Error('Please provide a valid email address.');
   }
 
   const progressCb = typeof onProgress === 'function' ? onProgress : (typeof opts.onProgress === 'function' ? opts.onProgress : null);
-
   const batchSize = parseInt(opts.batchSize, 10) || 100;
   let pageToken = null;
   let transferredCount = 0;
@@ -79,55 +78,19 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
     });
 
     const filesChunked = response.data.files || [];
-    const CONCURRENCY = 8;
+    const CONCURRENCY = 5;
 
     for (let i = 0; i < filesChunked.length; i += CONCURRENCY) {
       const chunk = filesChunked.slice(i, i + CONCURRENCY);
       await Promise.all(
         chunk.map(async (file) => {
           try {
-            // Direct Attempt: Try creating owner permission directly
+            let fileSuccess = false;
+
+            // Step 1: Grant writer permission to target email with email notification
             try {
               await drive.permissions.create({
                 fileId: file.id,
-                transferOwnership: true,
-                sendNotificationEmail: true,
-                requestBody: {
-                  role: 'owner',
-                  type: 'user',
-                  emailAddress: cleanTargetEmail,
-                },
-              });
-              transferredCount++;
-              if (progressCb) progressCb({ transferredCount, skippedCount, currentFileName: file.name });
-            } catch (createErr) {
-              const errMsg = createErr.message || '';
-              if (errMsg.includes('alreadyExists') || errMsg.includes('duplicate')) {
-                const permList = await drive.permissions.list({
-                  fileId: file.id,
-                  fields: 'permissions(id, emailAddress)',
-                });
-                const existingPerm = (permList.data.permissions || []).find(
-                  (p) => p.emailAddress && p.emailAddress.toLowerCase() === cleanTargetEmail.toLowerCase()
-                );
-                if (existingPerm) {
-                  await drive.permissions.update({
-                    fileId: file.id,
-                    permissionId: existingPerm.id,
-                    transferOwnership: true,
-                    sendNotificationEmail: true,
-                    requestBody: { role: 'owner' },
-                  });
-                  transferredCount++;
-                  if (progressCb) progressCb({ transferredCount, skippedCount, currentFileName: file.name });
-                  return;
-                }
-              }
-
-              // Fallback for pendingOwner / domain boundary
-              await drive.permissions.create({
-                fileId: file.id,
-                pendingOwner: true,
                 sendNotificationEmail: true,
                 requestBody: {
                   role: 'writer',
@@ -135,8 +98,56 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
                   emailAddress: cleanTargetEmail,
                 },
               });
+              fileSuccess = true;
+            } catch (wErr) {
+              if (wErr.message && (wErr.message.includes('alreadyExists') || wErr.code === 409 || wErr.message.includes('duplicate'))) {
+                fileSuccess = true;
+              }
+            }
+
+            // Step 2: Upgrade to owner or pendingOwner
+            try {
+              const permList = await drive.permissions.list({
+                fileId: file.id,
+                fields: 'permissions(id, emailAddress, role)',
+              });
+
+              const existingPerm = (permList.data.permissions || []).find(
+                (p) => p.emailAddress && p.emailAddress.toLowerCase() === cleanTargetEmail
+              );
+
+              if (existingPerm && existingPerm.id) {
+                try {
+                  await drive.permissions.update({
+                    fileId: file.id,
+                    permissionId: existingPerm.id,
+                    transferOwnership: true,
+                    sendNotificationEmail: true,
+                    requestBody: { role: 'owner' },
+                  });
+                  fileSuccess = true;
+                } catch (upErr) {
+                  // Fallback for pendingOwner on update
+                  await drive.permissions.update({
+                    fileId: file.id,
+                    permissionId: existingPerm.id,
+                    pendingOwner: true,
+                    sendNotificationEmail: true,
+                    requestBody: { role: 'writer' },
+                  });
+                  fileSuccess = true;
+                }
+              }
+            } catch (_) {}
+
+            if (fileSuccess) {
               transferredCount++;
-              if (progressCb) progressCb({ transferredCount, skippedCount, currentFileName: file.name });
+            } else {
+              skippedCount++;
+            }
+
+            if (progressCb) {
+              progressCb({ transferredCount, skippedCount, currentFileName: file.name });
             }
           } catch (err) {
             skippedCount++;

@@ -93,13 +93,11 @@ async function checkServerStatus() {
 
 let pollTimer = null;
 let lastLoggedCount = -1;
-let lastLoggedFile = '';
 let lastLoggedStatus = '';
 
 function startJobPolling() {
   if (pollTimer) clearInterval(pollTimer);
   lastLoggedCount = -1;
-  lastLoggedFile = '';
   lastLoggedStatus = '';
 
   pollTimer = setInterval(async () => {
@@ -113,12 +111,9 @@ function startJobPolling() {
       document.getElementById('statSkipped').textContent = job.skippedCount || 0;
 
       if (job.running) {
-        if (job.currentFileName && job.currentFileName !== lastLoggedFile) {
-          lastLoggedFile = job.currentFileName;
-          appendLog(`[معالجة ملف 📄] جارٍ العمل على: "${job.currentFileName}" (${count} نجاح)...`, 'info');
-        } else if (count !== lastLoggedCount && count > 0) {
+        if (count > 0 && (lastLoggedCount === -1 || count >= lastLoggedCount + 5)) {
           lastLoggedCount = count;
-          appendLog(`[Progress] تم إنجاز (${count}) ملف في الخلفية حتى الآن...`, 'info');
+          appendLog(`[Progress] المعالجة جارية في الخلفية: تم إنجاز (${count}) ملف حتى الآن...`, 'info');
         }
       } else {
         clearInterval(pollTimer);
