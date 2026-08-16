@@ -68,14 +68,29 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
   let skippedCount = 0;
 
   do {
-    const response = await drive.files.list({
-      q: "'me' in owners and trashed = false and mimeType != 'application/vnd.google-apps.shortcut'",
-      fields: 'nextPageToken, files(id, name, mimeType)',
-      pageSize: batchSize,
-      supportsAllDrives: true,
-      includeItemsFromAllDrives: true,
-      pageToken: pageToken || undefined,
-    });
+    let response;
+    try {
+      response = await drive.files.list({
+        q: "'me' in owners and trashed = false and mimeType != 'application/vnd.google-apps.shortcut'",
+        fields: 'nextPageToken, files(id, name, mimeType)',
+        pageSize: batchSize,
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
+        pageToken: pageToken || undefined,
+      });
+    } catch (listErr) {
+      // Fallback if supportsAllDrives throws permission error
+      try {
+        response = await drive.files.list({
+          q: "'me' in owners and trashed = false",
+          fields: 'nextPageToken, files(id, name, mimeType)',
+          pageSize: batchSize,
+          pageToken: pageToken || undefined,
+        });
+      } catch (fallbackErr) {
+        throw new Error('تعذر قراءة قائمة الملفات من Google Drive (Insufficient Permission). يُرجى إعادة "ربط حساب Google".');
+      }
+    }
 
     const filesChunked = response.data.files || [];
     const CONCURRENCY = 5;
@@ -87,7 +102,7 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
           try {
             let fileSuccess = false;
 
-            // Step 1: Grant writer permission to target email with email notification
+            // Step 1: Grant writer permission to target email
             try {
               await drive.permissions.create({
                 fileId: file.id,
@@ -100,12 +115,13 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
               });
               fileSuccess = true;
             } catch (wErr) {
-              if (wErr.message && (wErr.message.includes('alreadyExists') || wErr.code === 409 || wErr.message.includes('duplicate'))) {
+              const msg = wErr.message || '';
+              if (msg.includes('alreadyExists') || wErr.code === 409 || msg.includes('duplicate')) {
                 fileSuccess = true;
               }
             }
 
-            // Step 2: Upgrade to owner or pendingOwner
+            // Step 2: Attempt Ownership Transfer or Pending Owner
             try {
               const permList = await drive.permissions.list({
                 fileId: file.id,
@@ -127,15 +143,17 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
                   });
                   fileSuccess = true;
                 } catch (upErr) {
-                  // Fallback for pendingOwner on update
-                  await drive.permissions.update({
-                    fileId: file.id,
-                    permissionId: existingPerm.id,
-                    pendingOwner: true,
-                    sendNotificationEmail: true,
-                    requestBody: { role: 'writer' },
-                  });
-                  fileSuccess = true;
+                  // Fallback to pendingOwner request
+                  try {
+                    await drive.permissions.update({
+                      fileId: file.id,
+                      permissionId: existingPerm.id,
+                      pendingOwner: true,
+                      sendNotificationEmail: true,
+                      requestBody: { role: 'writer' },
+                    });
+                    fileSuccess = true;
+                  } catch (_) {}
                 }
               }
             } catch (_) {}
@@ -152,7 +170,7 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
           } catch (err) {
             skippedCount++;
             if (progressCb) progressCb({ transferredCount, skippedCount, currentFileName: file.name, error: err.message });
-            logger.error({ fileId: file.id, fileName: file.name, targetEmail, error: err.message }, 'Error in file transfer');
+            logger.warn({ fileId: file.id, fileName: file.name, targetEmail, error: err.message }, 'Skipped file due to permission limitation');
           }
         })
       );

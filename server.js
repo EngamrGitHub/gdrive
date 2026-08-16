@@ -225,7 +225,11 @@ app.post('/api/transfer-ownership', async (req, res) => {
       const activeEmail = (await ownership.getUserProfile(tokens)) || 'الحساب الحالي';
       let msg = `تم إرسال طلبات نقل الملكية لـ (${result.transferredCount}) ملف إلى البريد: ${targetEmail}`;
       if (result.transferredCount === 0) {
-        msg = `تنبيه: الحساب المتصل حالياً (${activeEmail}) لا يمتلك أي ملفات مباشرة في Google Drive! إذا كانت الملفات مشاركة معك من حساب آخر، يُرجى استخدام الخيار 2 "نقل وتملّك الملفات 100%" لنسخها وتملّكها بحسابك فوراً.`;
+        if (result.skippedCount > 0) {
+          msg = `تنبيه: تم تخطي (${result.skippedCount}) ملف لعدم وجود صلاحية المالك الأصلي للحساب (${activeEmail}) عليها! إذا كانت هذه الملفات مشاركة معك من حساب آخر، يُرجى استخدام "الخطوة 2: نقل وتملّك الملفات 100%" لنسخها وتملّكها بحسابك فوراً.`;
+        } else {
+          msg = `تنبيه: الحساب المتصل حالياً (${activeEmail}) لا يمتلك أي ملفات مباشرة في Google Drive! يُرجى استخدام "الخطوة 2: نقل وتملّك الملفات 100%" لنسخ ملفات Shared With Me.`;
+        }
       }
       activeJob.running = false;
       activeJob.status = 'completed';
@@ -237,7 +241,11 @@ app.post('/api/transfer-ownership', async (req, res) => {
       activeJob.running = false;
       activeJob.status = 'failed';
       activeJob.error = err.message;
-      activeJob.message = 'خطأ في Drive API: ' + err.message;
+      if (err.message && err.message.includes('Insufficient Permission')) {
+        activeJob.message = 'تنبيه الصلاحيات: الحساب المتصل لا يمتلك صلاحية المالك الأصلي لنقل ملكية هذه الملفات. ينصح بإعادة "ربط حساب Google" أو استخدام "الخطوة 2: نقل وتملّك الملفات 100%".';
+      } else {
+        activeJob.message = 'خطأ في Drive API: ' + err.message;
+      }
     });
 
   return res.json({
