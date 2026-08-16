@@ -133,6 +133,7 @@ let activeJob = {
   transferredCount: 0,
   copiedCount: 0,
   skippedCount: 0,
+  currentFileName: '',
   message: '',
   error: null,
   folderName: 'My Drive (المسار الأصلي المباشر)',
@@ -160,6 +161,7 @@ app.post('/api/reset-job', (req, res) => {
     transferredCount: 0,
     copiedCount: 0,
     skippedCount: 0,
+    currentFileName: '',
     message: 'تم تفريغ وإعادة ضبط المهام.',
     error: null,
     folderName: '',
@@ -197,6 +199,7 @@ app.post('/api/transfer-ownership', async (req, res) => {
     transferredCount: 0,
     copiedCount: 0,
     skippedCount: 0,
+    currentFileName: '',
     message: `بدأت عملية نقل الملكية لـ ${targetEmail} في خلفية Google Drive...`,
     error: null,
     folderName: '',
@@ -204,12 +207,18 @@ app.post('/api/transfer-ownership', async (req, res) => {
   };
 
   ownership
-    .transferOwnership(tokens, targetEmail, { batchSize })
+    .transferOwnership(tokens, targetEmail, { batchSize }, (prog) => {
+      activeJob.transferredCount = prog.transferredCount;
+      activeJob.skippedCount = prog.skippedCount;
+      if (prog.currentFileName) {
+        activeJob.currentFileName = prog.currentFileName;
+      }
+    })
     .then(async (result) => {
       const activeEmail = (await ownership.getUserProfile(tokens)) || 'الحساب الحالي';
       let msg = `تم إرسال طلبات نقل الملكية لـ (${result.transferredCount}) ملف إلى البريد: ${targetEmail}`;
       if (result.transferredCount === 0) {
-        msg = `تنبيه: الحساب المتصل حالياً (${activeEmail}) لا يمتلك أي ملفات مباشرة في Google Drive! يُرجى تسجيل الدخول بالحساب المالك أصلاً للملفات، أو استخدام ميزة "نسخ الملفات المشاركة" أولاً.`;
+        msg = `تنبيه: الحساب المتصل حالياً (${activeEmail}) لا يمتلك أي ملفات مباشرة في Google Drive! إذا كانت الملفات مشاركة معك من حساب آخر، يُرجى استخدام الخيار 2 "نقل وتملّك الملفات 100%" لنسخها وتملّكها بحسابك فوراً.`;
       }
       activeJob.running = false;
       activeJob.status = 'completed';
@@ -283,6 +292,7 @@ app.post('/api/copy-shared', async (req, res) => {
     transferredCount: 0,
     copiedCount: 0,
     skippedCount: 0,
+    currentFileName: '',
     message: 'بدأت عملية تملّك واستنسخ الملفات في خلفية Google Drive...',
     error: null,
     folderName: 'My Drive (المسار الأصلي المباشر)',
@@ -293,6 +303,9 @@ app.post('/api/copy-shared', async (req, res) => {
     .copySharedFiles(tokens, (prog) => {
       activeJob.copiedCount = prog.copiedCount;
       activeJob.skippedCount = prog.skippedCount;
+      if (prog.currentFileName) {
+        activeJob.currentFileName = prog.currentFileName;
+      }
     })
     .then((result) => {
       activeJob.running = false;

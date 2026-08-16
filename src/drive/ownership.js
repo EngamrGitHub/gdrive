@@ -52,7 +52,7 @@ function buildOAuth2Client(tokens) {
  * @param {object} [opts] - { batchSize?: number }
  * @returns {Promise<{transferredCount:number, skippedCount:number, targetEmail:string}>}
  */
-async function transferOwnership(tokens, targetEmail, opts = {}) {
+async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
   const drive = buildDriveClient(tokens);
   if (!drive) throw new Error('No valid Google tokens supplied to transferOwnership');
 
@@ -60,6 +60,8 @@ async function transferOwnership(tokens, targetEmail, opts = {}) {
   if (!cleanTargetEmail || !cleanTargetEmail.includes('@')) {
     throw new Error('Please provide a valid email address.');
   }
+
+  const progressCb = typeof onProgress === 'function' ? onProgress : (typeof opts.onProgress === 'function' ? opts.onProgress : null);
 
   const batchSize = parseInt(opts.batchSize, 10) || 100;
   let pageToken = null;
@@ -96,10 +98,6 @@ async function transferOwnership(tokens, targetEmail, opts = {}) {
 
             if (!existingPerm) {
               try {
-                logger.info(
-                  { fileId: file.id, fileName: file.name, targetEmail: cleanTargetEmail },
-                  'Step A: Granting initial writer permission with notification email...'
-                );
                 const createdWriter = await drive.permissions.create({
                   fileId: file.id,
                   sendNotificationEmail: true,
@@ -111,34 +109,21 @@ async function transferOwnership(tokens, targetEmail, opts = {}) {
                 });
                 existingPerm = createdWriter.data;
               } catch (writerErr) {
-                logger.warn(
-                  { fileId: file.id, fileName: file.name, err: writerErr.message },
-                  'Step A Notice: Direct writer grant error...'
-                );
+                logger.warn({ fileId: file.id, fileName: file.name, err: writerErr.message }, 'Step A Notice');
               }
             }
 
             // STEP B: Attempt Direct Ownership Transfer or Pending Owner Creation
             try {
               if (existingPerm && existingPerm.id) {
-                logger.info(
-                  { fileId: file.id, fileName: file.name, permissionId: existingPerm.id },
-                  'Step B: Updating existing permission to owner role...'
-                );
                 await drive.permissions.update({
                   fileId: file.id,
                   permissionId: existingPerm.id,
                   transferOwnership: true,
                   sendNotificationEmail: true,
-                  requestBody: {
-                    role: 'owner',
-                  },
+                  requestBody: { role: 'owner' },
                 });
               } else {
-                logger.info(
-                  { fileId: file.id, fileName: file.name, targetEmail: cleanTargetEmail },
-                  'Step B: Creating new owner permission directly...'
-                );
                 await drive.permissions.create({
                   fileId: file.id,
                   transferOwnership: true,
@@ -151,6 +136,7 @@ async function transferOwnership(tokens, targetEmail, opts = {}) {
                 });
               }
               transferredCount++;
+              if (progressCb) progressCb({ transferredCount, skippedCount, currentFileName: file.name });
             } catch (ownerErr) {
               const errMsg = ownerErr.message || '';
               const isDomainErr =
@@ -159,10 +145,6 @@ async function transferOwnership(tokens, targetEmail, opts = {}) {
                 errMsg.toLowerCase().includes('domain');
 
               if (isDomainErr || errMsg.includes('pendingOwner')) {
-                logger.info(
-                  { fileId: file.id, fileName: file.name, targetEmail: cleanTargetEmail },
-                  'Step C: Fallback to pendingOwner request with notification email...'
-                );
                 await drive.permissions.create({
                   fileId: file.id,
                   pendingOwner: true,
@@ -174,16 +156,15 @@ async function transferOwnership(tokens, targetEmail, opts = {}) {
                   },
                 });
                 transferredCount++;
+                if (progressCb) progressCb({ transferredCount, skippedCount, currentFileName: file.name });
               } else {
                 throw ownerErr;
               }
             }
           } catch (err) {
             skippedCount++;
-            logger.error(
-              { fileId: file.id, fileName: file.name, targetEmail, error: err.message },
-              'Error occurred during file ownership transfer execution'
-            );
+            if (progressCb) progressCb({ transferredCount, skippedCount, currentFileName: file.name, error: err.message });
+            logger.error({ fileId: file.id, fileName: file.name, targetEmail, error: err.message }, 'Error in file transfer');
           }
         })
       );
@@ -286,10 +267,10 @@ async function copySharedFiles(tokens, onProgress) {
   let skippedCount = 0;
   let quotaExceeded = false;
 
-  const notifyProgress = () => {
+  const notifyProgress = (fileName) => {
     if (typeof onProgress === 'function') {
       try {
-        onProgress({ copiedCount, skippedCount });
+        onProgress({ copiedCount, skippedCount, currentFileName: fileName });
       } catch (_) {}
     }
   };
@@ -345,10 +326,10 @@ async function copySharedFiles(tokens, onProgress) {
                   requestBody: { name: item.name, parents: parentDestId ? [parentDestId] : [] },
                 });
                 copiedCount++;
-                notifyProgress();
+                notifyProgress(item.name);
               } catch (e) {
                 skippedCount++;
-                notifyProgress();
+                notifyProgress(item.name);
                 if (e.message && (e.message.includes('quota') || e.message.includes('storageQuotaExceeded'))) {
                   quotaExceeded = true;
                 }
@@ -408,10 +389,10 @@ async function copySharedFiles(tokens, onProgress) {
                 requestBody: { name: item.name },
               });
               copiedCount++;
-              notifyProgress();
+              notifyProgress(item.name);
             } catch (e) {
               skippedCount++;
-              notifyProgress();
+              notifyProgress(item.name);
               if (e.message && (e.message.includes('quota') || e.message.includes('storageQuotaExceeded'))) {
                 quotaExceeded = true;
               }
