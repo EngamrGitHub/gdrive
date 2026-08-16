@@ -172,7 +172,7 @@ app.post('/api/reset-job', (req, res) => {
 
 // 6. Manual: Transfer ownership of my files
 app.post('/api/transfer-ownership', async (req, res) => {
-  const { targetEmail, batchSize = 100 } = req.body;
+  const { targetEmail, batchSize = 100, force = false } = req.body;
   if (!targetEmail || !targetEmail.includes('@')) {
     return res.status(400).json({ success: false, message: 'يرجى إدخال بريد إلكتروني صحيح للمستلم!' });
   }
@@ -186,10 +186,17 @@ app.post('/api/transfer-ownership', async (req, res) => {
   }
 
   if (activeJob.running) {
-    return res.status(409).json({
-      success: false,
-      message: 'هناك عملية سارية بالفعل في الخلفية! يُرجى الانتظار حتى تكتمل العملية الحالية.',
-    });
+    const elapsedMs = activeJob.startedAt ? (Date.now() - new Date(activeJob.startedAt).getTime()) : 0;
+    if (elapsedMs > 2 * 60 * 1000 || force) {
+      // Auto-reset previous stuck job
+      activeJob.running = false;
+    } else {
+      return res.status(409).json({
+        success: false,
+        running: true,
+        message: 'هناك عملية سارية بالفعل في الخلفية! يُرجى الانتظار أو الضغط على "إعادة ضبط المهام" بالأسرع.',
+      });
+    }
   }
 
   activeJob = {

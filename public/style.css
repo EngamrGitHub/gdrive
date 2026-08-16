@@ -538,6 +538,28 @@ body {
   gap: 0.5rem;
 }
 
+.terminal-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.btn-reset {
+  background: rgba(197, 160, 89, 0.15);
+  border: 1px solid var(--border-gold);
+  color: var(--gold-primary);
+  padding: 0.25rem 0.65rem;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 0.78rem;
+  transition: all 0.2s ease;
+}
+
+.btn-reset:hover {
+  background: var(--gold-primary);
+  color: #0b132b;
+}
+
 .btn-clear {
   background: transparent;
   border: none;

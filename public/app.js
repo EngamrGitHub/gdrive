@@ -210,3 +210,19 @@ function clearConsole() {
   document.getElementById('consoleLog').innerHTML = '<div class="log-line info">[Console] تم تفريغ السجل...</div>';
 }
 
+async function resetActiveJob() {
+  try {
+    const res = await fetch('/api/reset-job', { method: 'POST' });
+    const data = await res.json();
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+    document.getElementById('executeBtn').disabled = false;
+    document.getElementById('statProcessed').textContent = '0';
+    document.getElementById('statSuccess').textContent = '0';
+    document.getElementById('statSkipped').textContent = '0';
+    appendLog('[System] تم إيقاف وإعادة ضبط كافة المهام بنجاح! يمكنك بدء عملية جديدة الآن.', 'success');
+  } catch (err) {
+    appendLog('[Error] تعذر إعادة ضبط المهام: ' + err.message, 'error');
+  }
+}
+
