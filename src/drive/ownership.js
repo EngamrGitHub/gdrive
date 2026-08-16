@@ -411,7 +411,7 @@ async function copySharedFiles(tokens, onProgress) {
     pageToken = response.data.nextPageToken;
   } while (pageToken);
 
-  let message = `تم استنسخ وتملّك (${copiedCount}) ملف ومجلد بأسماء ومسارات أصلية مباشرة 100%!`;
+  let message = `تم استنسخ وتملّك (${copiedCount}) عنصر (شملت كافة الملفات والمجلدات والمحتويات الفرعية) بأسماء ومسارات أصلية مباشرة 100%!`;
   if (skippedCount > 0) {
     message += ` (تم تخطي ${skippedCount} ملف بسبب حظر النسخ أو امتلاء المساحة).`;
   }
