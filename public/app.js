@@ -1,5 +1,5 @@
 /**
- * DriveTransfer Pro - 100% Ownership Engine Client Logic
+ * El-Lwaa Law Firm - Document & Ownership Transfer Client Engine
  */
 
 let activeMode = 'send'; // 'send' | 'copy'
@@ -14,7 +14,13 @@ function toggleTheme() {
   const html = document.documentElement;
   currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
   html.setAttribute('data-theme', currentTheme);
-  document.getElementById('themeIcon').textContent = currentTheme === 'dark' ? '🌙' : '☀️';
+  
+  const iconContainer = document.getElementById('themeIcon');
+  if (currentTheme === 'dark') {
+    iconContainer.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>`;
+  } else {
+    iconContainer.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>`;
+  }
 }
 
 // 2. Mode Switcher
@@ -32,15 +38,15 @@ function switchMode(mode) {
 
   if (mode === 'send') {
     cardSend.classList.add('active');
-    title.textContent = '📤 الخطوة 1: إرسال الملفات ودعوة المستلم';
+    title.textContent = 'الخطوة 1: إرسال ومشاركة الملفات مع المستلم';
     subtitle.textContent = 'أدخل بريد المستلم للبدء في مشاركة الملفات وإرسال إشعارات التملّك فوراً.';
-    btnText.textContent = '🚀 بدء عملية الإرسال والمشاركة الآن';
+    btnText.textContent = 'بدء عملية الإرسال والمشاركة الآن';
     emailGroup.style.display = 'block';
   } else if (mode === 'copy') {
     cardCopy.classList.add('active');
-    title.textContent = '👑 الخطوة 2: تملّك الملفات 100% (Claim 100% Ownership)';
-    subtitle.textContent = 'سيتم نسخ كافة الملفات والمجلدات المشاركة معك وتملكها 100% بنقرة واحدة في مساراتها ومسمياتها الأصلية المباشرة.';
-    btnText.textContent = '⚡ تملّك واستنسخ جميع الملفات 100% الآن';
+    title.textContent = 'الخطوة 2: نقل وتملّك الملفات 100% (Claim Ownership)';
+    subtitle.textContent = 'سيتم نسخ كافة الملفات والمجلدات المشاركة معك وتملكها 100% بنقرة واحدة في مساراتها ومسمياتها الأصلية.';
+    btnText.textContent = 'تملّك واستنسخ جميع الملفات 100% الآن';
     emailGroup.style.display = 'none';
   }
 }
@@ -81,7 +87,7 @@ async function checkServerStatus() {
       appendLog('[Status] لم يتم ربط حساب Google بعد. اضغط "ربط حساب Google" للبدء.', 'warning');
     }
   } catch (e) {
-    appendLog('[System] الخادم المحلي يعمل وجاهز لاستقبال الطلبات.', 'info');
+    appendLog('[System] منظومة مكتب اللواء للمحاماة تعمل وجاهزة لاستقبال الطلبات.', 'info');
   }
 }
 
@@ -101,14 +107,14 @@ function startJobPolling() {
       document.getElementById('statSkipped').textContent = job.skippedCount || 0;
 
       if (job.running) {
-        appendLog(`[Progress ⏳] المعالجة جارية في الخلفية: (${count}) ملف منسوخ ومملوك حتى الآن...`, 'info');
+        appendLog(`[Progress] المعالجة جارية في الخلفية: (${count}) ملف منسوخ ومملوك حتى الآن...`, 'info');
       } else {
         clearInterval(pollTimer);
         pollTimer = null;
         document.getElementById('executeBtn').disabled = false;
 
         if (job.status === 'completed') {
-          appendLog(`[🎉 النجاح النهائي 100%] ${job.message}`, 'success');
+          appendLog(`[النجاح النهائي 100%] ${job.message}`, 'success');
         } else if (job.status === 'failed') {
           appendLog(`[Error] ${job.message}`, 'error');
         }
@@ -164,7 +170,7 @@ async function executeCurrentAction() {
         startJobPolling();
       } else {
         if (activeMode === 'copy') {
-          appendLog(`[🎉 100% Owned] تم تملّك (${result.copiedCount}) ملف بنسبة 100% وحفظها في مجلد: ${result.folderName}`, 'success');
+          appendLog(`[100% Owned] تم تملّك (${result.copiedCount}) ملف بنسبة 100% وحفظها في مجلد: ${result.folderName}`, 'success');
         }
         const count = result.transferredCount || result.copiedCount || 0;
         document.getElementById('statProcessed').textContent = count + (result.skippedCount || 0);
@@ -195,3 +201,4 @@ function appendLog(msg, type = 'info') {
 function clearConsole() {
   document.getElementById('consoleLog').innerHTML = '<div class="log-line info">[Console] تم تفريغ السجل...</div>';
 }
+
