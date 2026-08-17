@@ -10,6 +10,9 @@
  */
 const { google } = require('googleapis');
 const logger = require('../utils/logger');
+const manifest = require('./manifest');
+
+const moduleInFlightLocks = new Set();
 
 /**
  * Build an authorized Drive client from a token object.
@@ -41,16 +44,31 @@ function buildOAuth2Client(tokens) {
 }
 
 /**
+ * Dynamically fetch Google Drive account storage quota metrics.
+ */
+async function getStorageQuotaInfo(drive) {
+  try {
+    const about = await drive.about.get({ fields: 'storageQuota,user(emailAddress)' });
+    const quota = about.data.storageQuota || {};
+    const usage = Number(quota.usage || 0);
+    const limit = Number(quota.limit || 0);
+    const usageGB = (usage / (1024 * 1024 * 1024)).toFixed(2);
+    const limitGB = limit > 0 ? (limit / (1024 * 1024 * 1024)).toFixed(2) : 'Unlimited';
+    const percent = limit > 0 ? ((usage / limit) * 100).toFixed(1) : 'N/A';
+    return { usageGB, limitGB, percent, email: about.data.user ? about.data.user.emailAddress : null };
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
  * Transfer ownership of all of "my" files to a target email address.
- * Uses a robust two-step pattern:
- *   Step A: Ensures target user has writer access (with sendNotificationEmail: true).
- *   Step B: Upgrades role to 'owner' with transferOwnership: true and sendNotificationEmail: true.
- *   Step C: Handles pending ownership / external domain boundaries gracefully with pendingOwner: true.
+ * Differentiates completed transfers ('done') from cross-domain pending requests ('pending').
  *
  * @param {object} tokens
  * @param {string} targetEmail
  * @param {object} [opts] - { batchSize?: number }
- * @returns {Promise<{transferredCount:number, skippedCount:number, targetEmail:string}>}
+ * @returns {Promise<{transferredCount:number, pendingCount:number, skippedCount:number, targetEmail:string}>}
  */
 async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
   const drive = buildDriveClient(tokens);
@@ -65,6 +83,7 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
   const batchSize = parseInt(opts.batchSize, 10) || 100;
   let pageToken = null;
   let transferredCount = 0;
+  let pendingCount = 0;
   let skippedCount = 0;
 
   do {
@@ -79,7 +98,6 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
         pageToken: pageToken || undefined,
       });
     } catch (listErr) {
-      // Fallback if supportsAllDrives throws permission error
       try {
         response = await drive.files.list({
           q: "'me' in owners and trashed = false",
@@ -99,10 +117,20 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
       const chunk = filesChunked.slice(i, i + CONCURRENCY);
       await Promise.all(
         chunk.map(async (file) => {
-          try {
-            let fileSuccess = false;
+          const lockKey = `transfer:${file.id}`;
+          const acquired = await manifest.acquireLock(lockKey);
 
-            // Step 1: Grant writer permission to target email
+          if (!acquired || manifest.isProcessed(file.id, 'transfer')) {
+            if (acquired) manifest.releaseLock(lockKey);
+            skippedCount++;
+            if (progressCb) progressCb({ transferredCount, pendingCount, skippedCount, currentFileName: file.name });
+            return;
+          }
+
+          try {
+            let writerGranted = false;
+            let finalStatus = null; // 'done' or 'pending'
+
             try {
               await drive.permissions.create({
                 fileId: file.id,
@@ -113,64 +141,78 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
                   emailAddress: cleanTargetEmail,
                 },
               });
-              fileSuccess = true;
+              writerGranted = true;
             } catch (wErr) {
               const msg = wErr.message || '';
               if (msg.includes('alreadyExists') || wErr.code === 409 || msg.includes('duplicate')) {
-                fileSuccess = true;
+                writerGranted = true;
               }
             }
 
-            // Step 2: Attempt Ownership Transfer or Pending Owner
-            try {
-              const permList = await drive.permissions.list({
-                fileId: file.id,
-                fields: 'permissions(id, emailAddress, role)',
-              });
+            if (writerGranted) {
+              try {
+                const permList = await drive.permissions.list({
+                  fileId: file.id,
+                  fields: 'permissions(id, emailAddress, role)',
+                });
 
-              const existingPerm = (permList.data.permissions || []).find(
-                (p) => p.emailAddress && p.emailAddress.toLowerCase() === cleanTargetEmail
-              );
+                const existingPerm = (permList.data.permissions || []).find(
+                  (p) => p.emailAddress && p.emailAddress.toLowerCase() === cleanTargetEmail
+                );
 
-              if (existingPerm && existingPerm.id) {
-                try {
-                  await drive.permissions.update({
-                    fileId: file.id,
-                    permissionId: existingPerm.id,
-                    transferOwnership: true,
-                    sendNotificationEmail: true,
-                    requestBody: { role: 'owner' },
-                  });
-                  fileSuccess = true;
-                } catch (upErr) {
-                  // Fallback to pendingOwner request
+                if (existingPerm && existingPerm.id) {
                   try {
                     await drive.permissions.update({
                       fileId: file.id,
                       permissionId: existingPerm.id,
-                      pendingOwner: true,
+                      transferOwnership: true,
                       sendNotificationEmail: true,
-                      requestBody: { role: 'writer' },
+                      requestBody: { role: 'owner' },
                     });
-                    fileSuccess = true;
-                  } catch (_) {}
+                    finalStatus = 'done';
+                  } catch (upErr) {
+                    try {
+                      await drive.permissions.update({
+                        fileId: file.id,
+                        permissionId: existingPerm.id,
+                        pendingOwner: true,
+                        sendNotificationEmail: true,
+                        requestBody: { role: 'writer' },
+                      });
+                      finalStatus = 'pending';
+                    } catch (_) {}
+                  }
                 }
-              }
-            } catch (_) {}
+              } catch (_) {}
+            }
 
-            if (fileSuccess) {
-              transferredCount++;
+            if (finalStatus === 'done') {
+              const record = manifest.recordProcessed(file.id, file.id, 'me', 'transfer', 'done');
+              if (record) {
+                transferredCount++;
+              } else {
+                skippedCount++;
+              }
+            } else if (finalStatus === 'pending') {
+              const record = manifest.recordProcessed(file.id, file.id, 'me', 'transfer', 'pending');
+              if (record) {
+                pendingCount++;
+              } else {
+                skippedCount++;
+              }
             } else {
               skippedCount++;
             }
 
             if (progressCb) {
-              progressCb({ transferredCount, skippedCount, currentFileName: file.name });
+              progressCb({ transferredCount, pendingCount, skippedCount, currentFileName: file.name });
             }
           } catch (err) {
             skippedCount++;
-            if (progressCb) progressCb({ transferredCount, skippedCount, currentFileName: file.name, error: err.message });
+            if (progressCb) progressCb({ transferredCount, pendingCount, skippedCount, currentFileName: file.name, error: err.message });
             logger.warn({ fileId: file.id, fileName: file.name, targetEmail, error: err.message }, 'Skipped file due to permission limitation');
+          } finally {
+            manifest.releaseLock(lockKey);
           }
         })
       );
@@ -178,13 +220,14 @@ async function transferOwnership(tokens, targetEmail, opts = {}, onProgress) {
     pageToken = response.data.nextPageToken;
   } while (pageToken);
 
-  return { transferredCount, skippedCount, targetEmail };
+  return { transferredCount, pendingCount, skippedCount, targetEmail };
 }
 
 /**
  * Accept all pending ownership transfers sent to the authenticated account.
+ * Optimized parallel processing in chunks of 10 with strict pendingOwner === true check.
  * @param {object} tokens
- * @returns {Promise<{acceptedCount:number, totalChecked:number, activeEmail:string}>}
+ * @returns {Promise<{acceptedCount:number, totalChecked:number, skippedCount:number, activeEmail:string}>}
  */
 async function acceptTransfers(tokens) {
   const drive = buildDriveClient(tokens);
@@ -197,6 +240,7 @@ async function acceptTransfers(tokens) {
   let pageToken = null;
   let acceptedCount = 0;
   let totalChecked = 0;
+  let skippedCount = 0;
 
   do {
     const response = await drive.files.list({
@@ -206,40 +250,64 @@ async function acceptTransfers(tokens) {
       pageToken: pageToken || undefined,
     });
 
-    for (const file of response.data.files || []) {
-      totalChecked++;
-      try {
-        const permList = await drive.permissions.list({
-          fileId: file.id,
-          fields: 'permissions(id, role, emailAddress, pendingOwner)',
-        });
+    const files = response.data.files || [];
+    const CONCURRENCY = 10;
 
-        for (const p of permList.data.permissions || []) {
-          if (
-            p.emailAddress &&
-            activeEmail &&
-            p.emailAddress.toLowerCase() === activeEmail.toLowerCase() &&
-            (p.pendingOwner || p.role === 'writer')
-          ) {
-            await drive.permissions.update({
-              fileId: file.id,
-              permissionId: p.id,
-              transferOwnership: true,
-              sendNotificationEmail: true,
-              requestBody: { role: 'owner' },
-            });
-            acceptedCount++;
-            break;
+    for (let i = 0; i < files.length; i += CONCURRENCY) {
+      const chunk = files.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (file) => {
+          totalChecked++;
+          const lockKey = `accept:${file.id}`;
+          const acquired = await manifest.acquireLock(lockKey);
+
+          if (!acquired || manifest.isProcessed(file.id, 'accept')) {
+            if (acquired) manifest.releaseLock(lockKey);
+            skippedCount++;
+            return;
           }
-        }
-      } catch (e) {
-        // Restricted files - ignore
-      }
+
+          try {
+            const permList = await drive.permissions.list({
+              fileId: file.id,
+              fields: 'permissions(id, role, emailAddress, pendingOwner)',
+            });
+
+            for (const p of permList.data.permissions || []) {
+              if (
+                p.emailAddress &&
+                activeEmail &&
+                p.emailAddress.toLowerCase() === activeEmail.toLowerCase() &&
+                p.pendingOwner === true
+              ) {
+                await drive.permissions.update({
+                  fileId: file.id,
+                  permissionId: p.id,
+                  transferOwnership: true,
+                  sendNotificationEmail: true,
+                  requestBody: { role: 'owner' },
+                });
+                const record = manifest.recordProcessed(file.id, file.id, 'root', 'accept', 'done');
+                if (record) {
+                  acceptedCount++;
+                } else {
+                  skippedCount++;
+                }
+                break;
+              }
+            }
+          } catch (e) {
+            skippedCount++;
+          } finally {
+            manifest.releaseLock(lockKey);
+          }
+        })
+      );
     }
     pageToken = response.data.nextPageToken;
   } while (pageToken);
 
-  return { acceptedCount, totalChecked, activeEmail };
+  return { acceptedCount, totalChecked, skippedCount, activeEmail };
 }
 
 /**
@@ -260,6 +328,8 @@ async function getUserProfile(tokens) {
 /**
  * Copy all "Shared With Me" files and folders directly into My Drive in-place,
  * preserving original names and folder structures so the account becomes 100% owner.
+ * Features inter-process locking, folder double-check locking, and dynamic quota metrics.
+ *
  * @param {object} tokens
  * @returns {Promise<{copiedCount:number, folderName:string, activeEmail:string, message:string}>}
  */
@@ -302,16 +372,40 @@ async function copySharedFiles(tokens, onProgress) {
         (i) => i.mimeType !== 'application/vnd.google-apps.folder' && i.mimeType !== 'application/vnd.google-apps.shortcut'
       );
 
-      // Process folders
+      // Process folders with Manifest folder mapping & inter-process lock + double check
       for (const item of folders) {
-        let destSubId = folderMap.get(item.id);
+        let destSubId = manifest.getDestinationFolderId(item.id) || folderMap.get(item.id);
         if (!destSubId) {
-          const sub = await drive.files.create({
-            supportsAllDrives: true,
-            requestBody: { name: item.name, mimeType: 'application/vnd.google-apps.folder', parents: parentDestId ? [parentDestId] : [] },
-            fields: 'id',
-          });
-          destSubId = sub.data.id;
+          const folderLockKey = `folder:${item.id}`;
+          await manifest.acquireLock(folderLockKey);
+          try {
+            // Double check after lock acquisition
+            destSubId = manifest.getDestinationFolderId(item.id) || folderMap.get(item.id);
+            if (!destSubId) {
+              const sub = await drive.files.create({
+                supportsAllDrives: true,
+                requestBody: {
+                  name: item.name,
+                  mimeType: 'application/vnd.google-apps.folder',
+                  parents: parentDestId ? [parentDestId] : ['root'],
+                },
+                fields: 'id',
+              });
+              destSubId = sub.data.id;
+              const mappedId = manifest.recordFolderMapping(item.id, destSubId);
+              if (mappedId) {
+                folderMap.set(item.id, mappedId);
+                manifest.recordProcessed(item.id, mappedId, parentDestId || 'root', 'copy', 'done');
+              } else {
+                throw new Error(`Failed to persist folder mapping for ${item.id}`);
+              }
+            } else {
+              folderMap.set(item.id, destSubId);
+            }
+          } finally {
+            manifest.releaseLock(folderLockKey);
+          }
+        } else {
           folderMap.set(item.id, destSubId);
         }
         await copyItemsInFolder(item.id, destSubId);
@@ -325,13 +419,32 @@ async function copySharedFiles(tokens, onProgress) {
           chunk.map(async (item) => {
             if (!processedFiles.has(item.id)) {
               processedFiles.add(item.id);
+
+              const lockKey = `copy:${item.id}`;
+              const acquired = await manifest.acquireLock(lockKey);
+              if (!acquired || manifest.isProcessed(item.id, 'copy')) {
+                if (acquired) manifest.releaseLock(lockKey);
+                skippedCount++;
+                notifyProgress(item.name);
+                return;
+              }
+
               try {
-                await drive.files.copy({
+                const copiedFile = await drive.files.copy({
                   fileId: item.id,
                   supportsAllDrives: true,
-                  requestBody: { name: item.name, parents: parentDestId ? [parentDestId] : [] },
+                  requestBody: { name: item.name, parents: parentDestId ? [parentDestId] : ['root'] },
                 });
-                copiedCount++;
+                if (copiedFile.data && copiedFile.data.id) {
+                  const record = manifest.recordProcessed(item.id, copiedFile.data.id, parentDestId || 'root', 'copy', 'done');
+                  if (record) {
+                    copiedCount++;
+                  } else {
+                    skippedCount++;
+                  }
+                } else {
+                  skippedCount++;
+                }
                 notifyProgress(item.name);
               } catch (e) {
                 skippedCount++;
@@ -340,6 +453,8 @@ async function copySharedFiles(tokens, onProgress) {
                   quotaExceeded = true;
                 }
                 logger.warn({ fileId: item.id, fileName: item.name, err: e.message }, 'Skipping file copy');
+              } finally {
+                manifest.releaseLock(lockKey);
               }
             }
           })
@@ -368,14 +483,33 @@ async function copySharedFiles(tokens, onProgress) {
     );
 
     for (const item of folders) {
-      let destSubId = folderMap.get(item.id);
+      let destSubId = manifest.getDestinationFolderId(item.id) || folderMap.get(item.id);
       if (!destSubId) {
-        const sub = await drive.files.create({
-          supportsAllDrives: true,
-          requestBody: { name: item.name, mimeType: 'application/vnd.google-apps.folder' },
-          fields: 'id',
-        });
-        destSubId = sub.data.id;
+        const folderLockKey = `folder:${item.id}`;
+        await manifest.acquireLock(folderLockKey);
+        try {
+          destSubId = manifest.getDestinationFolderId(item.id) || folderMap.get(item.id);
+          if (!destSubId) {
+            const sub = await drive.files.create({
+              supportsAllDrives: true,
+              requestBody: { name: item.name, mimeType: 'application/vnd.google-apps.folder', parents: ['root'] },
+              fields: 'id',
+            });
+            destSubId = sub.data.id;
+            const mappedId = manifest.recordFolderMapping(item.id, destSubId);
+            if (mappedId) {
+              folderMap.set(item.id, mappedId);
+              manifest.recordProcessed(item.id, mappedId, 'root', 'copy', 'done');
+            } else {
+              throw new Error(`Failed to persist folder mapping for ${item.id}`);
+            }
+          } else {
+            folderMap.set(item.id, destSubId);
+          }
+        } finally {
+          manifest.releaseLock(folderLockKey);
+        }
+      } else {
         folderMap.set(item.id, destSubId);
       }
       await copyItemsInFolder(item.id, destSubId);
@@ -388,13 +522,32 @@ async function copySharedFiles(tokens, onProgress) {
         chunk.map(async (item) => {
           if (!processedFiles.has(item.id)) {
             processedFiles.add(item.id);
+
+            const lockKey = `copy:${item.id}`;
+            const acquired = await manifest.acquireLock(lockKey);
+            if (!acquired || manifest.isProcessed(item.id, 'copy')) {
+              if (acquired) manifest.releaseLock(lockKey);
+              skippedCount++;
+              notifyProgress(item.name);
+              return;
+            }
+
             try {
-              await drive.files.copy({
+              const copiedFile = await drive.files.copy({
                 fileId: item.id,
                 supportsAllDrives: true,
-                requestBody: { name: item.name },
+                requestBody: { name: item.name, parents: ['root'] },
               });
-              copiedCount++;
+              if (copiedFile.data && copiedFile.data.id) {
+                const record = manifest.recordProcessed(item.id, copiedFile.data.id, 'root', 'copy', 'done');
+                if (record) {
+                  copiedCount++;
+                } else {
+                  skippedCount++;
+                }
+              } else {
+                skippedCount++;
+              }
               notifyProgress(item.name);
             } catch (e) {
               skippedCount++;
@@ -403,6 +556,8 @@ async function copySharedFiles(tokens, onProgress) {
                 quotaExceeded = true;
               }
               logger.warn({ fileId: item.id, fileName: item.name, err: e.message }, 'Skipping file copy');
+            } finally {
+              manifest.releaseLock(lockKey);
             }
           }
         })
@@ -411,16 +566,56 @@ async function copySharedFiles(tokens, onProgress) {
     pageToken = response.data.nextPageToken;
   } while (pageToken);
 
-  let message = `تم استنسخ وتملّك (${copiedCount}) عنصر (شملت كافة الملفات والمجلدات والمحتويات الفرعية) بأسماء ومسارات أصلية مباشرة 100%!`;
+  let message = `تم إنشاء نسخ جديدة بنجاح لـ (${copiedCount}) عنصر وحفظها مباشرة في My Drive.`;
   if (skippedCount > 0) {
-    message += ` (تم تخطي ${skippedCount} ملف بسبب حظر النسخ أو امتلاء المساحة).`;
+    message += ` (تم استثناء ${skippedCount} عنصر بسبب قيود الصلاحيات أو سبق نسخها).`;
   }
 
   if (quotaExceeded) {
-    message = `تنبيه هام: مساحة التخزين في Google Drive للحساب (${activeEmail}) ممتلئة بالكامل (15GB Exceeded)! يُرجى تفريغ مساحة ليتمكن Google Drive من استكمال نسخ باقي الملفات.`;
+    const quotaInfo = await getStorageQuotaInfo(drive);
+    if (quotaInfo && quotaInfo.limitGB !== 'Unlimited') {
+      message = `تنبيه: مساحة التخزين في Google Drive للحساب (${quotaInfo.email || activeEmail}) بلغت (${quotaInfo.usageGB}GB / ${quotaInfo.limitGB}GB - ${quotaInfo.percent}%). يُرجى تفريغ مساحة لاستكمال النسخ.`;
+    } else {
+      message = `تنبيه: امتلات مساحة التخزين المتاحة في Google Drive للحساب (${activeEmail})! يُرجى تفريغ مساحة لاستكمال باقي الملفات.`;
+    }
   }
 
   return { copiedCount, folderName: 'My Drive (المسار الأصلي المباشر)', activeEmail, message };
+}
+
+/**
+ * Query actual existing file and folder names in a destination Google Drive folder.
+ * Returns Map(name -> { id, mimeType, isFolder })
+ */
+async function getExistingNamesInFolder(drive, parentDestId) {
+  const key = parentDestId || 'root';
+  const map = new Map();
+  if (!drive || !drive.files) return map;
+
+  try {
+    let pageToken = null;
+    do {
+      const res = await drive.files.list({
+        q: `'${key}' in parents and trashed = false`,
+        fields: 'nextPageToken, files(id, name, mimeType)',
+        pageSize: 100,
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
+        pageToken: pageToken || undefined,
+      });
+      for (const f of res.data.files || []) {
+        map.set(f.name, {
+          id: f.id,
+          mimeType: f.mimeType,
+          isFolder: f.mimeType === 'application/vnd.google-apps.folder',
+        });
+      }
+      pageToken = res.data.nextPageToken;
+    } while (pageToken);
+  } catch (e) {
+    logger.warn({ parentDestId: key, err: e.message }, 'Failed to query existing names in folder');
+  }
+  return map;
 }
 
 module.exports = {
@@ -430,4 +625,5 @@ module.exports = {
   transferOwnership,
   acceptTransfers,
   copySharedFiles,
+  getExistingNamesInFolder,
 };
